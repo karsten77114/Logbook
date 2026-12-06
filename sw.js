@@ -1,5 +1,5 @@
 // Service Worker — Pilot Logbook
-const CACHE = 'logbook-v112'
+const CACHE = 'logbook-v113'
 const PRECACHE = [
   './',
   './index.html',

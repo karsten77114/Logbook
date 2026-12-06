@@ -1,9 +1,10 @@
 // ══════════════════════════════════════════════
 // Roster Page — PegaSys 月曆版 (v52)
 // ══════════════════════════════════════════════
-import { getDoc, setDoc, doc, collection, query, where, getDocs } from 'firebase/firestore'
+import { getDoc, setDoc, doc, collection, query, where, getDocs,
+         serverTimestamp, deleteField, runTransaction } from 'firebase/firestore'
 import { getFirestore }          from 'firebase/firestore'
-import { getFirebaseApp }        from '../auth.js'
+import { currentUser, getFirebaseApp } from '../auth.js'
 import { state }                 from '../state.js'
 import { navigate, showToast }   from '../app.js'
 import { navIcon }               from '../ui/nav-icons.js'
@@ -165,10 +166,73 @@ async function getPegasysCreds(uid) {
   } catch { return null }
 }
 async function savePegasysCreds(uid, employeeId, password) {
-  await setDoc(doc(db(), 'users', uid, 'meta', 'pegasys'), { employeeId, password }, { merge: true })
+  const data = { employeeId, password }
+  // 僅在使用者已 opt-in（meta/pegasys.calendarSync === true）時，同文件記錄待同步 revision
+  // （server timestamp；之後以 epoch millis 作為 revision）。
+  const existing = await getPegasysCreds(uid)
+  if (existing?.calendarSync === true) data.calendarPendingRevision = serverTimestamp()
+  await setDoc(doc(db(), 'users', uid, 'meta', 'pegasys'), data, { merge: true })
 }
 async function clearPegasysCreds(uid) {
-  await setDoc(doc(db(), 'users', uid, 'meta', 'pegasys'), { employeeId: null, password: null })
+  // merge：保留 calendarSync opt-in 設定，只清帳密與待同步標記
+  await setDoc(doc(db(), 'users', uid, 'meta', 'pegasys'),
+    { employeeId: null, password: null, calendarPendingRevision: deleteField() }, { merge: true })
+}
+
+// ── roster-calendar Worker 轉送（opt-in）──────────
+const CALENDAR_CRED_URL = 'https://roster-calendar.karsten77114.workers.dev/credentials'
+const CALENDAR_TIMEOUT_MS = 15000
+let _calendarForwarding = false
+
+// 以 Firestore 內的 pending revision 轉送最新帳密；失敗保留 pending，下次開 Roster 重試。
+// 不記錄帳密；任何錯誤都靜默，不影響原本儲存/登入流程。
+async function forwardCalendarCreds(uid) {
+  if (_calendarForwarding) return
+  _calendarForwarding = true
+  try {
+    const ref  = doc(db(), 'users', uid, 'meta', 'pegasys')
+    const snap = await getDoc(ref)
+    const data = snap.exists() ? snap.data() : null
+    if (data?.calendarSync !== true) return
+    const revision = data.calendarPendingRevision?.toMillis?.()
+    if (!revision || !data.employeeId || !data.password) return
+
+    const user = currentUser()
+    if (!user || user.uid !== uid) return
+    const token = await user.getIdToken()
+
+    const ctrl  = new AbortController()
+    const timer = setTimeout(() => ctrl.abort(), CALENDAR_TIMEOUT_MS)
+    let resp
+    try {
+      resp = await fetch(CALENDAR_CRED_URL, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${token}`,
+        },
+        body: JSON.stringify({ employeeId: String(data.employeeId), password: data.password, revision }),
+        cache: 'no-store',
+        redirect: 'error',
+        signal: ctrl.signal,
+      })
+    } finally {
+      clearTimeout(timer)
+    }
+    if (!resp.ok) return
+
+    // 僅在 revision 仍相同時清除 pending（期間若又更新帳密則保留新的 pending）
+    await runTransaction(db(), async tx => {
+      const cur = await tx.get(ref)
+      if (cur.data()?.calendarPendingRevision?.toMillis?.() === revision) {
+        tx.update(ref, { calendarPendingRevision: deleteField() })
+      }
+    })
+  } catch {
+    // 靜默：離線 / 逾時 / 轉址 / 失敗皆保留 pending 待重試
+  } finally {
+    _calendarForwarding = false
+  }
 }
 
 // ── Helpers ───────────────────────────────────
@@ -933,6 +997,7 @@ function renderLoginForm(scroll, uid, onSuccess) {
         return
       }
       await savePegasysCreds(uid, employeeId, password)
+      forwardCalendarCreds(uid)   // opt-in 才會實際送出；不等待、不影響登入
       showToast('✅ 登入成功')
       onSuccess(employeeId, password)
     } catch (e) {
@@ -1020,6 +1085,9 @@ export async function renderRoster(root) {
     })
     return
   }
+
+  // 重試先前離線/失敗而未送出的 roster-calendar 同步（僅 opt-in 且有 pending 時）
+  if (creds.calendarSync === true && creds.calendarPendingRevision) forwardCalendarCreds(uid)
 
   // 自動取得班表
   doFetch(scroll, refreshBtn, uid, creds.employeeId, creds.password)
