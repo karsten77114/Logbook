@@ -105,12 +105,7 @@
   <div class="card" id="file-card" style="display:none">
     <div class="card-title">Step 3 — 載入 logbook.json</div>
 
-    <!-- 優先：從伺服器一鍵載入 -->
-    <button id="btn-load-server" class="green" style="margin-bottom:16px">
-      ⬇ 從伺服器直接載入（推薦）
-    </button>
-
-    <p style="text-align:center;margin:8px 0;font-size:12px">— 或手動選擇本機檔案 —</p>
+    <p style="text-align:center;margin:8px 0;font-size:12px">請選擇你私下保管的本機備份；伺服器不保存匯入檔。</p>
 
     <div class="file-drop" id="file-drop">
       <input type="file" id="file-input" accept=".json">
@@ -237,26 +232,7 @@
       }
     })
 
-    // ── Step 3a: 從伺服器載入 ──────────────────────
-    document.getElementById('btn-load-server').addEventListener('click', async () => {
-      const btn = document.getElementById('btn-load-server')
-      btn.disabled = true
-      btn.textContent = '載入中…'
-      try {
-        const res  = await fetch('../data/logbook.json')
-        if (!res.ok) throw new Error(`HTTP ${res.status}`)
-        const data = await res.json()
-        loadData(data)
-        btn.textContent = '✓ 已從伺服器載入'
-      } catch (e) {
-        btn.disabled = false
-        btn.textContent = '⬇ 從伺服器直接載入（推薦）'
-        document.getElementById('file-name').textContent = '⚠ 伺服器載入失敗：' + e.message
-        document.getElementById('file-name').style.color = 'var(--red)'
-      }
-    })
-
-    // ── Step 3b: 手動選擇檔案 ─────────────────────
+    // ── Step 3: 手動選擇本機檔案 ─────────────────────
     const fileInput = document.getElementById('file-input')
     const fileDrop  = document.getElementById('file-drop')
 
