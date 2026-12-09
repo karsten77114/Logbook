@@ -2,3 +2,6 @@
 *.log
 node_modules/
 .claude/
+
+# Private flight-log import; do not publish.
+/data/logbook.json
