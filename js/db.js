@@ -103,6 +103,15 @@ export async function getAllFlights(uid) {
 }
 
 /**
+ * 取得某日（含）之後的飛行記錄（飛時累計用，不排序）
+ */
+export async function getFlightsSince(uid, date) {
+  const q    = query(collection(db(), 'users', uid, 'flights'), where('date', '>=', date))
+  const snap = await getDocs(q)
+  return snap.docs.map(d => ({ id: d.id, ...d.data() }))
+}
+
+/**
  * 取得特定日期的所有航班（用於重複偵測）
  */
 export async function getFlightsByDate(uid, date) {

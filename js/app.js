@@ -23,6 +23,7 @@ import { renderRoster,
          warmAddFlightData }      from './pages/roster.js'
 import { renderCrewDetail }      from './pages/crew-detail.js'
 import { renderAirplaneDetail }  from './pages/airplane-detail.js'
+import { renderExperience }      from './pages/experience.js'
 
 const root = document.getElementById('app')
 let _swReloading = false
@@ -137,6 +138,7 @@ function router() {
     case 'list':            renderList(root, params);           break
     case 'crew-detail':     renderCrewDetail(root, params);     break
     case 'airplane-detail': renderAirplaneDetail(root, params); break
+    case 'experience':      renderExperience(root, params);     break
     case 'dashboard':
     default:                renderDashboard(root, params);      break
   }

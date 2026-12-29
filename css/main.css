@@ -1757,7 +1757,7 @@ html, body {
 .act-label {
   font-size: 13px;
   color: var(--text-dim);
-  width: 54px;
+  width: 74px;
   flex-shrink: 0;
 }
 .act-bar-bg {
@@ -2637,4 +2637,58 @@ html, body {
   font-weight: 700;
   color: var(--green);
   flex-shrink: 0;
+}
+
+/* ── Flight time limits ──────────────────────── */
+.ftl-head { font-size: 14px; font-weight: 700; line-height: 1.45; margin-bottom: 10px; color: var(--text); }
+.ftl-more { font-size: 13px; line-height: 1.45; margin: -4px 0 10px; }
+.ftl-near { color: var(--amber); }
+.ftl-over { color: var(--red); }
+.ftl-none { color: var(--text-dim); font-weight: 400; }
+.act-bar-fill.ftl-bar-near { background: var(--amber); }
+.act-bar-fill.ftl-bar-over { background: var(--red); }
+.act-val.ftl-val { width: 108px; white-space: nowrap; }
+.ftl-notes { font-size: 11px; line-height: 1.5; color: var(--text-dim); margin: 2px 0 4px; }
+.ftl-banner {
+  background: var(--card); border-radius: var(--radius);
+  padding: 12px 14px 8px; margin: 8px 0 10px;
+}
+.ftl-banner .ftl-head { margin-bottom: 6px; }
+.cal-day.cal-ftl-near { box-shadow: inset 0 0 0 1.5px var(--amber); }
+.cal-day.cal-ftl-over { box-shadow: inset 0 0 0 2px var(--red); }
+.ftl-day {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 4px 16px;
+  padding: 10px 0 4px; font-size: 12px; font-variant-numeric: tabular-nums;
+}
+.ftl-day > div { display: flex; justify-content: space-between; gap: 8px; }
+.ftl-day span { color: var(--text-dim); }
+.ftl-day b { font-weight: 600; }
+
+/* ── Flight experience sheet ─────────────────── */
+.exp-actions { display: flex; gap: 10px; padding: 14px 16px 0; max-width: 720px; margin: 0 auto; }
+.exp-actions .btn { flex: 1; }
+.exp-sheet { max-width: 720px; margin: 0 auto; padding: 18px 16px 24px; }
+.exp-sheet h1 { font-size: 20px; }
+.exp-sheet h2 { font-size: 14px; margin: 20px 0 8px; }
+.exp-sheet h2 small { font-weight: 400; font-size: 12px; color: var(--text-dim); margin-left: 6px; }
+.exp-meta { font-size: 13px; line-height: 1.5; color: var(--text-dim); margin-top: 4px; }
+.exp-table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.exp-table { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
+.exp-table th, .exp-table td { padding: 8px 6px; text-align: right; white-space: nowrap; border-bottom: 1px solid var(--border-med); }
+.exp-table th:first-child { text-align: left; padding-left: 0; }
+.exp-table thead th { font-size: 11px; color: var(--text-dim); }
+.exp-table tfoot { font-weight: 700; }
+@media (max-width: 480px) {
+  .exp-table { font-size: 11px; }
+  .exp-table th, .exp-table td { padding: 8px 2px; }
+  .exp-table thead th { font-size: 10px; }
+}
+.exp-foot { font-size: 11px; line-height: 1.5; color: var(--text-dim); margin-top: 14px; }
+@media print {
+  @page { size: A4; margin: 16mm; }
+  html, body, #app { height: auto !important; overflow: visible !important; background: #fff !important; position: static !important; }
+  .exp-noprint, .toast { display: none !important; }
+  .exp-page, .exp-page .scroll { position: static; display: block; height: auto; overflow: visible; background: #fff; padding: 0; }
+  .exp-sheet { max-width: none; padding: 0; color: #000; }
+  .exp-table-wrap { overflow: visible; }
 }

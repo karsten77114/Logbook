@@ -79,6 +79,10 @@ function renderContent(root) {
         <span class="settings-row-label">Export Backup (JSON)</span>
         <span class="settings-row-chevron">›</span>
       </div>
+      <div class="settings-row" id="row-experience">
+        <span class="settings-row-label">Flight Experience (CSV / Print)</span>
+        <span class="settings-row-chevron">›</span>
+      </div>
       <div class="settings-row" id="row-import-tool">
         <span class="settings-row-label">Import Tool</span>
         <span class="settings-row-chevron">›</span>
@@ -185,6 +189,9 @@ function attachSettingsEvents(root) {
       showToast('Export failed: ' + e.message, 'error')
     }
   })
+
+  // 應徵用時數表
+  root.querySelector('#row-experience')?.addEventListener('click', () => navigate('experience'))
 
   // Import tool
   root.querySelector('#row-import-tool')?.addEventListener('click', () => {

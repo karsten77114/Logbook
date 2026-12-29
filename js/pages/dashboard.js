@@ -8,8 +8,11 @@ import { navigate, showToast }          from '../app.js'
 import { AIRLINES, getAirlineLogoUrl,
          getAirlineByIata }             from '../data/airlines.js'
 import { navIcon }                      from '../ui/nav-icons.js'
-
-const FTD_REGS = new Set(['T12-FTD-01', 'T12-FTD-02'])
+import { FTL_LIMITS, FTD_REGS, levelOf,
+         projectFtl }                   from '../utils/ftl.js'
+import { ftlHeadlineHtml, ftlMoreHtml, ftlNotesHtml,
+         limitText }                    from '../ui/ftl-card.js'
+import { getCachedRoster, warmRosterCache } from './roster.js'
 
 // ── Main render ───────────────────────────────
 
@@ -21,7 +24,18 @@ export async function renderDashboard(root) {
     const uid     = state.user.uid
     const flights = await getAllFlights(uid)
     const stats   = computeDashStats(flights)
+    Object.assign(stats, computeFtl(uid, flights))
     renderAll(root, stats, flights)
+
+    // 班表若在背景更新，只重畫這張卡
+    // page 是這次畫的；離開再回來時已換新頁，舊回呼不可用舊紀錄覆蓋
+    const page = root.querySelector('#dash-page')
+    warmRosterCache(uid).then(() => {
+      const card = page?.isConnected && page.querySelector('#dash-ftl')
+      if (!card || (getCachedRoster(uid)?.t || null) === stats.rosterAt) return
+      Object.assign(stats, computeFtl(uid, flights))
+      card.outerHTML = ftlHtml(stats)
+    }).catch(() => {})
   } catch (e) {
     root.querySelector('#dash-scroll').innerHTML =
       `<div class="empty-state"><div class="empty-state-icon">⚠</div>
@@ -70,8 +84,6 @@ function attachNav(root) {
 
 function computeDashStats(flights) {
   const real    = flights.filter(f => !FTD_REGS.has(f.registration))
-  const today   = new Date()
-  const todayMs = Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate())
 
   // Totals
   let block = 0, pfTo = 0, pfLdg = 0, picBlock = 0
@@ -91,11 +103,6 @@ function computeDashStats(flights) {
     byType[t].block   += f.blockTime || 0
     byType[t].sectors += 1
   }
-
-  // Recent activity (7 / 30 / 90 days)
-  const act7  = sumBlockSince(real, todayMs - 7  * 86400000)
-  const act30 = sumBlockSince(real, todayMs - 30 * 86400000)
-  const act90 = sumBlockSince(real, todayMs - 90 * 86400000)
 
   // Currency (last 3 PF T/O and PF LDG, 90-day rule)
   const lastToFlights  = real.filter(f => f.pfTakeoff).slice(0, 3)
@@ -117,7 +124,6 @@ function computeDashStats(flights) {
     pfLdg,
     picBlock,
     airports: airports.size,
-    act7, act30, act90,
     lastToFlights,
     lastLdgFlights,
     toExp,
@@ -126,19 +132,6 @@ function computeDashStats(flights) {
     monthly,
     byType,
   }
-}
-
-function sumBlockSince(flights, sinceMs) {
-  return flights.reduce((sum, f) => {
-    const d = dateMs(f.date)
-    return d >= sinceMs ? sum + (f.blockTime || 0) : sum
-  }, 0)
-}
-
-function dateMs(dateStr) {
-  if (!dateStr) return 0
-  const [y, m, d] = dateStr.split('-').map(Number)
-  return Date.UTC(y, m - 1, d)
 }
 
 function currencyExpiry(last3) {
@@ -178,7 +171,7 @@ function renderAll(root, s, flights) {
   scroll.innerHTML = `
     ${heroHtml(name, airline, airlineIata, s)}
     ${statsGridHtml(s)}
-    ${activityHtml(s)}
+    ${ftlHtml(s)}
     ${currencyHtml(s)}
     ${recentFlightsHtml(s.recentFlights)}
     ${monthlyHtml(s.monthly)}
@@ -365,32 +358,32 @@ function statsGridHtml(s) {
     </div>`
 }
 
-// ── Recent Activity ────────────────────────────
-// STARLUX FOM 4.7.5：flight time 不得超過 120hr/30 consecutive days、300hr/90 consecutive days。
-// 7 天無多人組員適用的明訂飛時上限（該欄位為 N/A，僅規範最低休息時數），
-// 沿用同表 single-pilot 欄位的 32hr/7days 作為刻度基準（量級與 120/30 換算後的 28hr 接近）。
-const FTL_CAP_MIN = { 7: 32 * 60, 30: 120 * 60, 90: 300 * 60 }
+// ── Flight Time Limits ────────────────────────
+// 上限與口徑見 js/utils/ftl.js（FOM 4.7.5）
+const LIMIT_LABELS = { d7: '7 Days', d30: '30 Days', d90: '90 Days', m12: '12 Months' }
 
-function activityHtml(s) {
-  const bar = (val, capMin) => `
-    <div class="act-bar-bg">
-      <div class="act-bar-fill" style="width:${Math.min(100, Math.round(val/capMin*100))}%"></div>
-    </div>`
-  const rows = [
-    { label: '7 Days',  val: s.act7,  cap: FTL_CAP_MIN[7]  },
-    { label: '30 Days', val: s.act30, cap: FTL_CAP_MIN[30] },
-    { label: '90 Days', val: s.act90, cap: FTL_CAP_MIN[90] },
-  ]
+function ftlHtml(s) {
+  const now = s.ftl.days[0].sums
   return `
-    <div class="dash-card">
-      <div class="dash-section-title">RECENT ACTIVITY</div>
-      ${rows.map(r => `
+    <div class="dash-card" id="dash-ftl">
+      <div class="dash-section-title">FLIGHT TIME LIMITS</div>
+      ${ftlHeadlineHtml(s.ftl)}
+      ${ftlMoreHtml(s.ftl)}
+      ${FTL_LIMITS.map(l => `
         <div class="act-row">
-          <span class="act-label">${r.label}</span>
-          ${bar(r.val, r.cap)}
-          <span class="act-val">${fmtDuration(r.val)}</span>
+          <span class="act-label">${LIMIT_LABELS[l.id]}</span>
+          <div class="act-bar-bg">
+            <div class="act-bar-fill ftl-bar-${levelOf(now[l.id], l)}" style="width:${Math.min(100, Math.round(now[l.id] / l.capMin * 100))}%"></div>
+          </div>
+          <span class="act-val ftl-val">${limitText(now[l.id], l)}</span>
         </div>`).join('')}
+      ${ftlNotesHtml(s.ftl, s.rosterAt)}
     </div>`
+}
+
+function computeFtl(uid, flights) {
+  const roster = getCachedRoster(uid)
+  return { ftl: projectFtl({ flights, pairings: roster?.pairings }), rosterAt: roster?.t || null }
 }
 
 // ── Currency ──────────────────────────────────

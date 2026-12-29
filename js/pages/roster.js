@@ -8,6 +8,10 @@ import { currentUser, getFirebaseApp } from '../auth.js'
 import { state }                 from '../state.js'
 import { navigate, showToast }   from '../app.js'
 import { navIcon }               from '../ui/nav-icons.js'
+import { getFlightsSince }       from '../db.js'
+import { projectFtl, addDays, taipeiDay } from '../utils/ftl.js'
+import { ftlHeadlineHtml, ftlMoreHtml, ftlNotesHtml,
+         ftlDayHtml }            from '../ui/ftl-card.js'
 
 export const WORKER_URL  = 'https://jx-briefing.karsten77114.workers.dev'
 // PegaSys roster 抓取改打獨立服務（Render，全新可丟棄 IP，繞過 Worker IP 封鎖）。
@@ -42,6 +46,14 @@ function _rcGetStale(uid) {
     const c = JSON.parse(localStorage.getItem(_RC_KEY) || 'null')
     if (!c || c.uid !== uid) return null
     return c.pairings
+  } catch { return null }
+}
+
+/** 給飛時預測用：最後一次成功的班表與抓取時間（不論新舊） */
+export function getCachedRoster(uid) {
+  try {
+    const c = JSON.parse(localStorage.getItem(_RC_KEY) || 'null')
+    return c && c.uid === uid && Array.isArray(c.pairings) ? { pairings: c.pairings, t: c.t } : null
   } catch { return null }
 }
 
@@ -708,7 +720,21 @@ let _loggedFlightsSig = ''    // 過去出勤日 fingerprint
 const LOGGED_TTL_MS   = 5 * 60 * 1000   // 5 分鐘 TTL
 const PAST_DAYS_LIMIT = 90              // 只追蹤最近 90 天
 
+// ── 飛時限度 ──────────────────────────────────
+let _ftl          = null   // projectFtl 結果
+let _ftlFlights   = null   // { uid, t, flights }，近 13 個月
+
+async function _loadFtl(uid, pairings) {
+  if (!_ftlFlights || _ftlFlights.uid !== uid || Date.now() - _ftlFlights.t > LOGGED_TTL_MS) {
+    const flights = await getFlightsSince(uid, addDays(taipeiDay(Date.now()), -400))
+    _ftlFlights = { uid, t: Date.now(), flights }
+  }
+  const result = projectFtl({ flights: _ftlFlights.flights, pairings })
+  if (_pairings === pairings) _ftl = result
+}
+
 export function invalidateRosterLoggedFlights() {
+  _ftlFlights = null
   _loggedFlights = new Map()
   _loggedFlightsTs = 0
   _loggedFlightsSig = ''
@@ -736,6 +762,7 @@ function renderCalendar(scrollEl) {
     const isSel   = ds === _selected
     const hasDuty = ps.length > 0
     const isPast  = ds < today   // 今天 ds===today 不滿足 < 所以 isPast=false
+    const ftlLevel = _ftl?.days.find(x => x.day === _dsToIso(ds))?.level
 
     const allLegs = hasDuty ? ps.flatMap(p => p.legs) : []
 
@@ -759,7 +786,7 @@ function renderCalendar(scrollEl) {
     }
 
     cells += `
-      <div class="cal-day${isToday?' cal-today':''}${isSel?' cal-selected':''}${hasDuty?' cal-duty':''}"
+      <div class="cal-day${isToday?' cal-today':''}${ftlLevel && ftlLevel !== 'ok' ? ` cal-ftl-${ftlLevel}` : ''}${isSel?' cal-selected':''}${hasDuty?' cal-duty':''}"
            ${hasDuty ? `data-date="${ds}"` : ''}>
         <div class="cal-day-num" style="${isPast?'color:var(--color-text-tertiary)':''}">${d}</div>
         ${fnBadges}
@@ -835,6 +862,7 @@ function renderCalendar(scrollEl) {
       const selDateLabel =
         `${parseInt(_selected.slice(6,8))} ${MONTHS[parseInt(_selected.slice(4,6))-1]} ${_selected.slice(0,4)}`
       const isFuture = _selected > today
+      const ftlDay   = _ftl?.days.find(x => x.day === _dsToIso(_selected))
 
       detailHtml = `
         <div style="margin-top:12px;background:var(--bg-card,var(--color-surface));
@@ -847,6 +875,7 @@ function renderCalendar(scrollEl) {
               </div>` : ''}
           </div>
           ${rows || `<div style="font-size:13px;color:var(--color-text-secondary);padding:6px 0">無飛行任務</div>`}
+          ${ftlDay ? ftlDayHtml(ftlDay) : ''}
           ${_crewHtml(p.cockpit)}
           ${isFuture && legs.length > 0 ? `
             <div style="font-size:11px;color:var(--color-text-tertiary);text-align:center;
@@ -858,6 +887,13 @@ function renderCalendar(scrollEl) {
   scrollEl.innerHTML = `
     <div style="padding:8px 12px 40px">
       ${_showUpdateBar ? `<div id="roster-update-bar" class="roster-update-bar">↻ 班表更新中…</div>` : ''}
+
+      ${_ftl ? `
+      <div class="ftl-banner">
+        ${ftlHeadlineHtml(_ftl)}
+        ${ftlMoreHtml(_ftl)}
+        ${ftlNotesHtml(_ftl)}
+      </div>` : ''}
 
       <!-- 月份導航 -->
       <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px">
@@ -1106,6 +1142,7 @@ let _fetching = false
 function _applyPairings(scroll, uid, pairings, employeeId, { preserveView = false } = {}) {
   _pairings = pairings
   _myEmployeeId = employeeId
+  if (_ftlFlights?.uid !== uid) _ftl = null
   const today = todayStr()
   if (!preserveView) {
     const upcoming = pairings.filter(p => p.date >= today).sort((a, b) => a.date.localeCompare(b.date))
@@ -1121,7 +1158,11 @@ function _applyPairings(scroll, uid, pairings, employeeId, { preserveView = fals
   const keepScroll = preserveView ? scroll.scrollTop : 0
   renderCalendar(scroll)                       // 1) 月曆先畫
   if (keepScroll) scroll.scrollTop = keepScroll
-  loadLoggedFlights(uid, pairings).then(() => { // 2) logged 標色後補
+  Promise.all([                                // 2) logged 標色與飛時限度後補
+    loadLoggedFlights(uid, pairings),
+    _loadFtl(uid, pairings).catch(e => { _ftl = null; console.warn('[Roster] FTL failed:', e) }),
+  ]).then(() => {
+    if (_pairings !== pairings || !scroll.isConnected) return
     const s = scroll.scrollTop
     renderCalendar(scroll)
     scroll.scrollTop = s
@@ -1230,6 +1271,7 @@ async function doFetch(scroll, refreshBtn, uid, employeeId, password, forceRefre
 
     } else {
       _pairings      = []
+      _ftl           = null
       _loggedFlights = new Map()
       _calYear  = new Date().getFullYear()
       _calMonth = new Date().getMonth()
@@ -1248,7 +1290,7 @@ async function doFetch(scroll, refreshBtn, uid, employeeId, password, forceRefre
       if (stale?.length) {
         _pairings = stale
         _myEmployeeId = employeeId
-        await loadLoggedFlights(uid, stale)
+        await Promise.all([loadLoggedFlights(uid, stale), _loadFtl(uid, stale).catch(() => { _ftl = null })])
         const today    = todayStr()
         const upcoming = stale.filter(p => p.date >= today).sort((a, b) => a.date.localeCompare(b.date))
         if (upcoming.length > 0) {
