@@ -60,6 +60,18 @@ export function getTypeByReg(reg, custom = []) {
   return FLEET[reg]?.type || custom.find(a => a.reg === reg)?.type || ''
 }
 
+/** 自訂清單只留內建沒有的機號，每個機號一筆 */
+export function dedupeCustomAircraft(list = []) {
+  const seen = new Set()
+  return list.filter(a => a?.reg && !FLEET[a.reg] && !seen.has(a.reg) && seen.add(a.reg))
+}
+
+/** 本 App 使用的完整型號（A321-252NX、ATR72-600…）。外部來源的「Airbus A320」「A21N」都不算 */
+export const KNOWN_TYPES = [...new Set(Object.values(FLEET).map(a => a.type))].filter(t => !t.endsWith('-FTD'))
+export function isExactType(type) {
+  return KNOWN_TYPES.includes(type)
+}
+
 // 所有 registrations 清單（排序）
 export const ALL_REGISTRATIONS = Object.keys(FLEET).sort()
 

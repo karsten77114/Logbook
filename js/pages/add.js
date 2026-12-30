@@ -15,7 +15,8 @@ import { diffMin, normalizeHm,
 import { calcNightTime }           from '../utils/nighttime.js'
 import { APPROACH_TYPES,
          ALL_REGISTRATIONS,
-         getTypeByReg }            from '../data/fleet.js'
+         getTypeByReg, isExactType,
+         KNOWN_TYPES }             from '../data/fleet.js'
 import { ALL_AIRPORT_CODES,
          getAirportCoords,
          lookupAirport }           from '../data/airports.js'
@@ -105,10 +106,12 @@ function setCrewStatus(root, st, detail) {
 function setAircraftStatus(root, st, detail) {
   const el = root.querySelector('#aircraft-status')
   if (!el) return
+  el.onclick = null
   const map = {
     loading: ['⏳ 查詢派遣機號中…',                   'var(--text-dim,#888)'],
     done:    [`✓ 已帶入 ${detail || '派遣機號'}`,   'var(--green,#1a7838)'],
     empty:   ['目前查無派遣機號，可先手動輸入',       'var(--accent,#a06818)'],
+    confirm: [`⚠️ ${detail}`,                        'var(--accent,#a06818)'],
     error:   ['✕ 機號查詢失敗，可手動輸入',           '#c0392b'],
     idle:    ['', ''],
   }
@@ -281,10 +284,10 @@ function getCustomAircraft() {
 }
 async function addCustomAircraftEntry(reg, type) {
   const list = getCustomAircraft()
-  if (!list.find(a => a.reg === reg)) {
+  if (!getTypeByReg(reg, list)) {
     const updated = [...list, { reg, type }]
-    setCustomAircraft(updated)
     await saveCustomAircraftList(state.user.uid, updated)
+    setCustomAircraft(updated)
   }
 }
 
@@ -386,7 +389,8 @@ export function renderAdd(root) {
     outTime: '', offTime: '', onTime: '', inTime: '',
     blockTime: 0, flightTime: 0, nightTime: 0,
     registration:       prefill.registration,
-    aircraftType:       prefill.aircraftType || getTypeByReg(prefill.registration, getCustomAircraft()),
+    aircraftType:       getTypeByReg(prefill.registration, getCustomAircraft())
+                        || (isExactType(prefill.aircraftType) ? prefill.aircraftType : ''),
     approachType:       '',
     runway:             '',
     pfTakeoff: false, pfLanding: false, pic: false,
@@ -572,12 +576,10 @@ export function renderAdd(root) {
 
     const reg  = String(data.aircraft).toUpperCase()
     // 已知機號優先用本地機隊或自訂清單的型號（如 A321-252NX），
-    // 外部回傳的機型，只在機號未知時當備援
-    const type = getTypeByReg(reg, getCustomAircraft()) || data.acType || form.aircraftType
-
-    // 若該機號不在現有機隊/自訂清單，自動加入自訂機隊
-    const known = ALL_REGISTRATIONS.includes(reg) || getCustomAircraft().some(a => a.reg === reg)
-    if (!known) await addCustomAircraftEntry(reg, type)
+    // 新機號的外部機型夠明確才直接採用並加入自訂機隊，否則留空請使用者確認
+    const known = getTypeByReg(reg, getCustomAircraft())
+    const type  = known || (isExactType(data.acType) ? data.acType : '')
+    if (!known && type) await addCustomAircraftEntry(reg, type)
 
     if (_userReg() || key !== selectedKey()) return false
     form.registration = reg
@@ -590,14 +592,15 @@ export function renderAdd(root) {
       if (!regSel.querySelector(`option[value="${reg}"]`)) {
         const opt = document.createElement('option')
         opt.value = reg
-        opt.textContent = `${reg} — ${type}`
+        opt.textContent = `${reg} — ${type || '機型待確認'}`
         regSel.appendChild(opt)
       }
       regSel.value = reg
     }
     const typeEl = root.querySelector('#f-type-display')
     if (typeEl) typeEl.textContent = type || '—'
-    setAircraftStatus(root, 'done', reg)
+    if (type) setAircraftStatus(root, 'done', reg)
+    else      askAircraftType(root, form, reg, data.acType)
     return true
   }
 
@@ -632,7 +635,10 @@ export function renderAdd(root) {
         return null
       }
 
-      if (_autoReg === data.aircraft) { setAircraftStatus(root, 'done', _autoReg); return data }
+      if (_autoReg === data.aircraft) {
+        if (form.aircraftType) setAircraftStatus(root, 'done', _autoReg)
+        return data
+      }
       if (!await applyAircraftData(data, key)) return data
 
       // 背景抓航跡，帶入落地跑道與推算時間（過去航班才有）
@@ -714,6 +720,7 @@ export function renderAdd(root) {
     form.aircraftType = getTypeByReg(e.target.value, getCustomAircraft())
     const el = root.querySelector('#f-type-display')
     if (el) el.textContent = form.aircraftType || '—'
+    setAircraftStatus(root, 'idle')
     clearAutoTimes({ force: true })
     applyTrackDraft(form.registration)
   })
@@ -1122,6 +1129,18 @@ async function saveFlight(root, form, crewSlots, btn, ensureAircraft, getCrewAut
       collectStep(root, form, 2)
     }
 
+    // 有機號沒機型就先不存，免得存進空白或籠統的機型
+    if (form.registration && !form.aircraftType) {
+      showToast('請先確認機型', 'error')
+      const ask = root.querySelector('#aircraft-status')?.onclick
+      if (ask) ask()
+      else showAircraftQuickAdd(root, form, { reg: form.registration })
+      btn.disabled = false
+      btn.textContent = 'SAVE'
+      btn.classList.add('save')
+      return
+    }
+
     // Build crew arrays from slots after any pending roster autofill finishes.
     form.crew      = crewSlots.filter(Boolean).map(c => c.id)
     form.crewNames = crewSlots.filter(Boolean).map(c => `${c.firstName} ${c.lastName}`)
@@ -1319,8 +1338,7 @@ function step2Html(form) {
 function step3Html(form) {
   // 顯示 Active 飛機 + localStorage 自訂機號
   const activeRegs   = ALL_REGISTRATIONS.filter(r => isAircraftActive(r))
-  // 內建清單已有的機號不重複列出
-  const customAC     = getCustomAircraft().filter(a => !ALL_REGISTRATIONS.includes(a.reg))
+  const customAC     = getCustomAircraft()
   const regOptions   = activeRegs.map(r => {
     const type = getTypeByReg(r)
     const sel  = r === form.registration ? ' selected' : ''
@@ -1522,14 +1540,21 @@ function crewAvatarHtml(person, size = 16) {
 
 // ── Aircraft Quick-Add ─────────────────────────
 
-function showAircraftQuickAdd(root, form) {
+/** 新機號但外部機型不明確：在狀態列提示，點一下確認 */
+function askAircraftType(root, form, reg, hint = '') {
+  const el = root.querySelector('#aircraft-status')
+  setAircraftStatus(root, 'confirm', `${reg} 是新機號${hint ? `，外部資料只寫「${hint}」` : ''}。點這裡確認機型`)
+  if (el) el.onclick = () => showAircraftQuickAdd(root, form, { reg, hint })
+}
+
+function showAircraftQuickAdd(root, form, { reg: askReg = '', hint = '' } = {}) {
   const overlay = document.createElement('div')
   overlay.className = 'modal-overlay'
   overlay.style.zIndex = '10001'
   overlay.innerHTML = `
     <div class="modal-sheet">
       <div class="modal-handle"></div>
-      <div class="modal-title">Add Aircraft</div>
+      <div class="modal-title">${askReg ? 'Confirm Aircraft Type' : 'Add Aircraft'}</div>
       <div class="form-group">
         <label class="form-label">Registration</label>
         <input class="form-input mono" id="qac-reg" type="text"
@@ -1537,20 +1562,34 @@ function showAircraftQuickAdd(root, form) {
       </div>
       <div class="form-group">
         <label class="form-label">Type</label>
-        <input class="form-input mono" id="qac-type" type="text"
+        <input class="form-input mono" id="qac-type" type="text" list="qac-types"
                placeholder="A321-252NX" autocomplete="off">
+        <datalist id="qac-types">${KNOWN_TYPES.map(t => `<option value="${t}">`).join('')}</datalist>
       </div>
-      <button class="btn btn-primary btn-full" id="qac-save">Add</button>
+      <button class="btn btn-primary btn-full" id="qac-save">${askReg ? 'Confirm' : 'Add'}</button>
     </div>`
   document.body.appendChild(overlay)
-  setTimeout(() => overlay.querySelector('#qac-reg')?.focus(), 50)
+  if (askReg) {
+    overlay.querySelector('#qac-reg').value = askReg
+    overlay.querySelector('#qac-reg').readOnly = true
+    // ICAO 代碼 A21N 在星宇就是 A321-252NX；仍由使用者按下確認
+    if (/^A21N$/i.test(hint)) overlay.querySelector('#qac-type').value = 'A321-252NX'
+  }
+  setTimeout(() => overlay.querySelector(askReg ? '#qac-type' : '#qac-reg')?.focus(), 50)
 
   overlay.querySelector('#qac-save').addEventListener('click', async () => {
     const reg  = (overlay.querySelector('#qac-reg').value  || '').trim().toUpperCase()
-    const type = (overlay.querySelector('#qac-type').value || '').trim()
+    // 已有的機號沿用清單裡的機型，不另存一筆
+    const known = getTypeByReg(reg, getCustomAircraft())
+    const type  = known || (overlay.querySelector('#qac-type').value || '').trim()
     if (!reg || !type) { showToast('Registration and type required', 'error'); return }
 
-    await addCustomAircraftEntry(reg, type)
+    try {
+      await addCustomAircraftEntry(reg, type)
+    } catch (_) {
+      showToast('Save failed', 'error')
+      return
+    }
 
     // Append to Registration select and select it
     const sel = root.querySelector('#f-reg')
@@ -1562,15 +1601,17 @@ function showAircraftQuickAdd(root, form) {
       opt.textContent = `${reg} — ${type}`
       opt.selected = true
       sel.appendChild(opt)
-      sel.dispatchEvent(new Event('change'))
+      // 只是確認同一架的機型時，不清掉已推算的時間
+      if (!askReg) sel.dispatchEvent(new Event('change'))
     }
     form.registration = reg
     form.aircraftType = type
     const typeEl = root.querySelector('#f-type-display')
     if (typeEl) typeEl.textContent = type
+    setAircraftStatus(root, 'done', reg)
 
     overlay.remove()
-    showToast('Aircraft added', 'success')
+    showToast(known ? '此機號已在清單，已直接選取' : 'Aircraft added', 'success')
   })
 
   overlay.addEventListener('click', e => { if (e.target === overlay) overlay.remove() })

@@ -774,8 +774,7 @@ function showAircraftAddSheet(root) {
     if (!reg)  { showToast('Registration required', 'error'); return }
     if (!type) { showToast('Type required', 'error'); return }
 
-    const existing = (state.customAircraft || []).find(a => a.reg === reg)
-    if (existing) { showToast('Already in list', 'error'); return }
+    if (getTypeByReg(reg, state.customAircraft || [])) { showToast('Already in list', 'error'); return }
 
     const updated = [...(state.customAircraft || []), { reg, type }]
     setCustomAircraft(updated)
@@ -808,7 +807,7 @@ function _paintAirplaneList(root) {
     byType[type].push({ reg, ...info, type })
   }
 
-  const customAC = (state.customAircraft || []).filter(a => !ALL_REGISTRATIONS.includes(a.reg))
+  const customAC = state.customAircraft || []
   const customSection = customAC.length
     ? `<div class="hub-section-label">Custom</div>
        <div class="hub-list">
@@ -892,6 +891,7 @@ function showCustomAircraftEditSheet(root, entry) {
     const reg  = (overlay.querySelector('#ace-reg').value  || '').trim().toUpperCase()
     const type = (overlay.querySelector('#ace-type').value || '').trim()
     if (!reg || !type) { showToast('Registration and type required', 'error'); return }
+    if (reg !== entry.reg && getTypeByReg(reg, state.customAircraft || [])) { showToast('Already in list', 'error'); return }
     const updated = (state.customAircraft || []).map(a =>
       a.reg === entry.reg ? { reg, type } : a
     )
