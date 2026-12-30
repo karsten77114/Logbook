@@ -8,6 +8,6 @@
   },
   "scripts": {
     "check": "node scripts/check.mjs",
-    "test": "node --test scripts/runway-smoke.test.mjs scripts/ftl.test.mjs scripts/pending.test.mjs"
+    "test": "node --test scripts/runway-smoke.test.mjs scripts/ftl.test.mjs scripts/pending.test.mjs scripts/fleet.test.mjs"
   }
 }

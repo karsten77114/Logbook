@@ -386,7 +386,7 @@ export function renderAdd(root) {
     outTime: '', offTime: '', onTime: '', inTime: '',
     blockTime: 0, flightTime: 0, nightTime: 0,
     registration:       prefill.registration,
-    aircraftType:       prefill.aircraftType || getTypeByReg(prefill.registration),
+    aircraftType:       prefill.aircraftType || getTypeByReg(prefill.registration, getCustomAircraft()),
     approachType:       '',
     runway:             '',
     pfTakeoff: false, pfLanding: false, pic: false,
@@ -571,9 +571,9 @@ export function renderAdd(root) {
     if (_userReg() || key !== selectedKey()) return false
 
     const reg  = String(data.aircraft).toUpperCase()
-    // 已知機號優先用本地機隊資料的簡寫型號（如 A321-252NX），
-    // LIDO 回傳的機型，只在機號未知時當備援
-    const type = getTypeByReg(reg) || data.acType || form.aircraftType
+    // 已知機號優先用本地機隊或自訂清單的型號（如 A321-252NX），
+    // 外部回傳的機型，只在機號未知時當備援
+    const type = getTypeByReg(reg, getCustomAircraft()) || data.acType || form.aircraftType
 
     // 若該機號不在現有機隊/自訂清單，自動加入自訂機隊
     const known = ALL_REGISTRATIONS.includes(reg) || getCustomAircraft().some(a => a.reg === reg)
@@ -711,7 +711,7 @@ export function renderAdd(root) {
   root.querySelector('#f-reg')?.addEventListener('change', e => {
     _autoReg = ''
     form.registration = e.target.value
-    form.aircraftType = getTypeByReg(e.target.value)
+    form.aircraftType = getTypeByReg(e.target.value, getCustomAircraft())
     const el = root.querySelector('#f-type-display')
     if (el) el.textContent = form.aircraftType || '—'
     clearAutoTimes({ force: true })
@@ -1088,7 +1088,7 @@ function collectStep(root, form, step, depMs = null) {
   }
   if (step === 2) {
     form.registration = root.querySelector('#f-reg')?.value || form.registration
-    form.aircraftType = getTypeByReg(form.registration) || form.aircraftType
+    form.aircraftType = getTypeByReg(form.registration, getCustomAircraft()) || form.aircraftType
     form.approachType = root.querySelector('#f-approach')?.value || ''
     form.runway       = (root.querySelector('#f-runway')?.value || '').toUpperCase()
   }

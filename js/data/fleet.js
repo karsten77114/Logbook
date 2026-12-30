@@ -55,8 +55,9 @@ export function getRegistrationsByType(type) {
 }
 
 // 依 registration 取得機型
-export function getTypeByReg(reg) {
-  return FLEET[reg]?.type ?? ''
+/** 先查內建機隊，再查使用者自訂清單 [{ reg, type }] */
+export function getTypeByReg(reg, custom = []) {
+  return FLEET[reg]?.type || custom.find(a => a.reg === reg)?.type || ''
 }
 
 // 所有 registrations 清單（排序）
