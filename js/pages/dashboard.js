@@ -1,7 +1,8 @@
 // ══════════════════════════════════════════════
 // Dashboard — Pilot Home Screen
 // ══════════════════════════════════════════════
-import { getAllFlights, saveProfile }   from '../db.js'
+import { getAllFlights, saveProfile,
+         dismissPendingLeg }            from '../db.js'
 import { state, setProfile }            from '../state.js'
 import { fmtDuration }                  from '../utils/time.js'
 import { navigate, showToast }          from '../app.js'
@@ -11,8 +12,11 @@ import { navIcon }                      from '../ui/nav-icons.js'
 import { FTL_LIMITS, FTD_REGS, levelOf,
          projectFtl }                   from '../utils/ftl.js'
 import { ftlHeadlineHtml, ftlMoreHtml, ftlNotesHtml,
-         limitText }                    from '../ui/ftl-card.js'
+         limitText, md }                from '../ui/ftl-card.js'
+import { pendingLegs, addFlightPath }    from '../utils/pending.js'
 import { getCachedRoster, warmRosterCache } from './roster.js'
+
+const _esc = v => String(v ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]))
 
 // ── Main render ───────────────────────────────
 
@@ -24,17 +28,18 @@ export async function renderDashboard(root) {
     const uid     = state.user.uid
     const flights = await getAllFlights(uid)
     const stats   = computeDashStats(flights)
-    Object.assign(stats, computeFtl(uid, flights))
+    Object.assign(stats, computeFtl(uid, flights), { pending: computePending(uid, flights) })
     renderAll(root, stats, flights)
 
-    // 班表若在背景更新，只重畫這張卡
+    // 班表若在背景更新，只重畫用到班表的兩張卡
     // page 是這次畫的；離開再回來時已換新頁，舊回呼不可用舊紀錄覆蓋
     const page = root.querySelector('#dash-page')
     warmRosterCache(uid).then(() => {
       const card = page?.isConnected && page.querySelector('#dash-ftl')
       if (!card || (getCachedRoster(uid)?.t || null) === stats.rosterAt) return
-      Object.assign(stats, computeFtl(uid, flights))
+      Object.assign(stats, computeFtl(uid, flights), { pending: computePending(uid, flights) })
       card.outerHTML = ftlHtml(stats)
+      renderPending(page, stats)
     }).catch(() => {})
   } catch (e) {
     root.querySelector('#dash-scroll').innerHTML =
@@ -170,6 +175,7 @@ function renderAll(root, s, flights) {
 
   scroll.innerHTML = `
     ${heroHtml(name, airline, airlineIata, s)}
+    <div id="dash-pending"></div>
     ${statsGridHtml(s)}
     ${ftlHtml(s)}
     ${currencyHtml(s)}
@@ -178,6 +184,8 @@ function renderAll(root, s, flights) {
     ${fleetHtml(s.byType)}
     <div style="height:24px"></div>
   `
+
+  renderPending(scroll, s)
 
   // Recent flight rows
   scroll.querySelectorAll('.recent-row').forEach(row => {
@@ -384,6 +392,55 @@ function ftlHtml(s) {
 function computeFtl(uid, flights) {
   const roster = getCachedRoster(uid)
   return { ftl: projectFtl({ flights, pairings: roster?.pairings }), rosterAt: roster?.t || null }
+}
+
+// ── Pending confirmation ──────────────────────
+// 已落地未登錄的班；按「確認」帶入新增頁，使用者核對並 SAVE 後才寫入
+const PENDING_SHOWN = 6
+
+function computePending(uid, flights) {
+  return pendingLegs({
+    flights, pairings: getCachedRoster(uid)?.pairings, dismissed: state.profile?.pendingDismissed || [],
+  })
+}
+
+function renderPending(scope, s) {
+  const box = scope.querySelector('#dash-pending')
+  if (!box) return
+  const list = s.pending || []
+  const more = list.length - PENDING_SHOWN
+  box.innerHTML = !list.length ? '' : `
+    <div class="dash-card">
+      <div class="dash-section-title">待確認航班 ${list.length}</div>
+      ${list.slice(0, PENDING_SHOWN).map((l, i) => `
+        <div class="pend-row">
+          <div class="recent-date">${md(l.day)}</div>
+          <div class="recent-route">
+            <span class="recent-airports">${_esc(l.from)} → ${_esc(l.to)}</span>
+            <span class="recent-fn">${_esc(l.flightNumber)}</span>
+          </div>
+          <button class="pend-skip" data-skip="${i}" aria-label="${_esc(l.flightNumber)} 不用記">不用記</button>
+          <button class="btn btn-sm btn-primary" data-confirm="${i}">確認</button>
+        </div>`).join('')}
+      ${more > 0 ? `<div class="ftl-notes">另有 ${more} 班，確認後依序顯示</div>` : ''}
+    </div>`
+
+  box.querySelectorAll('[data-confirm]').forEach(b =>
+    b.addEventListener('click', () => navigate(addFlightPath(list[b.dataset.confirm]))))
+  box.querySelectorAll('[data-skip]').forEach(b => b.addEventListener('click', async () => {
+    const l = list[b.dataset.skip]
+    if (!confirm(`${md(l.day)} ${l.flightNumber} ${l.from} → ${l.to}\n不列入待確認？（之後仍可從班表補記錄）`)) return
+    b.disabled = true
+    try {
+      await dismissPendingLeg(state.user.uid, l.key)
+      setProfile({ ...(state.profile || {}), pendingDismissed: [...(state.profile?.pendingDismissed || []), l.key] })
+      s.pending = s.pending.filter(x => x.key !== l.key)   // 等待期間清單可能已更新
+      renderPending(scope, s)
+    } catch (e) {
+      b.disabled = false
+      showToast('儲存失敗，請再試一次', 'error')
+    }
+  }))
 }
 
 // ── Currency ──────────────────────────────────

@@ -112,6 +112,19 @@ export function flightEntry(f) {
   }
 }
 
+/** 表定離場時間（epoch ms）；班表沒有時間則為 null */
+export function legDepMs(lg, day) {
+  // std_local 是當地時間；有 std_utc 就換回真正的 UTC，沒有則依既有慣例視為 UTC+8
+  const localDay = toIso(day)
+  const local = hmMin(lg.std_local)
+  const utc   = hmMin(lg.std_utc)
+  if (!localDay || local == null) return null
+  let offset = utc != null ? local - utc : 480
+  if (offset <= -720) offset += 1440
+  if (offset > 840)   offset -= 1440
+  return dayMs(localDay) + (local - offset) * 60000
+}
+
 /** 班表 pairings → 航段分錄（去重；高鐵與他航班號不是本人飛時，排除） */
 export function rosterEntries(pairings) {
   const seen = new Set()
@@ -122,16 +135,7 @@ export function rosterEntries(pairings) {
       const localDay = toIso(lg.tripDate) || toIso(p.date)
       if (!localDay) continue
 
-      // std_local 是當地時間；有 std_utc 就換回真正的 UTC，沒有則依既有慣例視為 UTC+8
-      const local = hmMin(lg.std_local)
-      const utc   = hmMin(lg.std_utc)
-      let depMs = null
-      if (local != null) {
-        let offset = utc != null ? local - utc : 480
-        if (offset <= -720) offset += 1440
-        if (offset > 840)   offset -= 1440
-        depMs = dayMs(localDay) + (local - offset) * 60000
-      }
+      const depMs = legDepMs(lg, localDay)
       const entry = {
         day: depMs != null ? taipeiDay(depMs) : localDay,
         depMs,
@@ -139,6 +143,9 @@ export function rosterEntries(pairings) {
         flightNumber: lg.flightNumber,
         fn: fnKey(lg.flightNumber), from: apt(lg.dep), to: apt(lg.dest),
         source: 'roster',
+        // 供補登時帶入新增頁
+        rosterDate: localDay, stdLocal: String(lg.std_local || '').replace(':', ''),
+        activityId: lg.activityId || p.activityId || '',
       }
       const key = [entry.day, entry.fn, entry.from, entry.to].join('|')
       if (seen.has(key)) continue

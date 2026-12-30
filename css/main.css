@@ -2640,6 +2640,13 @@ html, body {
 }
 
 /* ── Flight time limits ──────────────────────── */
+.pend-row { display: flex; align-items: center; gap: 10px; padding: 9px 0; border-bottom: 1px solid var(--border-subtle, var(--border)); }
+.pend-row:last-child { border-bottom: none; }
+.pend-row .recent-route { flex: 1; min-width: 0; }
+.pend-row .btn { width: auto; flex: none; padding-left: 18px; padding-right: 18px; }
+.pend-skip { background: none; border: none; color: var(--text-dim); font-size: 12px; padding: 10px 4px; cursor: pointer; white-space: nowrap; }
+.times-status { font-size: 12.5px; line-height: 1.5; margin: 12px 0 0; padding: 9px 12px; border-radius: 8px; background: var(--surface-2, rgba(0,0,0,.04)); color: var(--accent); }
+.oooi-input.est { color: var(--accent); }
 .ftl-head { font-size: 14px; font-weight: 700; line-height: 1.45; margin-bottom: 10px; color: var(--text); }
 .ftl-more { font-size: 13px; line-height: 1.45; margin: -4px 0 10px; }
 .ftl-near { color: var(--amber); }

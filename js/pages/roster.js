@@ -9,7 +9,7 @@ import { state }                 from '../state.js'
 import { navigate, showToast }   from '../app.js'
 import { navIcon }               from '../ui/nav-icons.js'
 import { getFlightsSince }       from '../db.js'
-import { projectFtl, addDays, taipeiDay } from '../utils/ftl.js'
+import { projectFtl, addDays, taipeiDay, legDepMs } from '../utils/ftl.js'
 import { ftlHeadlineHtml, ftlMoreHtml, ftlNotesHtml,
          ftlDayHtml }            from '../ui/ftl-card.js'
 
@@ -444,6 +444,11 @@ function _isRosterLegDeparted(leg, today, nowHhmm) {
   return !std || std <= nowHhmm
 }
 
+function _legUtcDate(p, lg) {
+  const ms = legDepMs(lg, lg.tripDate || p.date)
+  return ms != null ? new Date(ms).toISOString().slice(0, 10) : _utcDateFromRosterLocal(p.date, lg.std_local || '')
+}
+
 function _recentUnloggedDepartedLegs(pairings) {
   const today  = todayStr()
   const cutoff = _daysAgo(7)
@@ -453,13 +458,14 @@ function _recentUnloggedDepartedLegs(pairings) {
     .flatMap(p => (p.legs || []).map(lg => ({
       flightNumber: lg.flightNumber,
       dateDs:       p.date,
-      dateIso:      _utcDateFromRosterLocal(p.date, lg.std_local || ''),
+      dateIso:      _legUtcDate(p, lg),
       rosterDate:   _dsToIso(p.date),
       from:         lg.dep,
       to:           lg.dest,
       stdLocal:     lg.std_local || '',
       blockTime:    lg.blockTime || 0,
       activityId:   lg.activityId || p.activityId || null,
+      depMs:        legDepMs(lg, lg.tripDate || p.date),
       logged:       _isRosterLegLogged(p.date, lg),
     })))
     .filter(leg => !leg.logged && _isRosterLegDeparted(leg, today, nowHhmm))
@@ -788,7 +794,8 @@ function renderCalendar(scrollEl) {
           `&from=${lg.dep}&to=${lg.dest}` +
           `&std=${_hhmm(lg.std_local)}&sta=${_hhmm(lg.sta_local)}` +
           `&block=${lg.blockTime || 0}` +
-          `&act=${encodeURIComponent(lg.activityId || p.activityId || '')}`
+          `&act=${encodeURIComponent(lg.activityId || p.activityId || '')}` +
+          `&dep=${legDepMs(lg, lg.tripDate || p.date) ?? ''}`
 
         return `
           <div ${logged && fId ? `data-navigate="detail/${fId}"` : ''}

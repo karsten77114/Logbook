@@ -9,6 +9,8 @@ import { fmtDate, fmtDuration,
          diffMin, normalizeHm, isValidHm }        from '../utils/time.js'
 import { fetchTrack, getTimeRange }               from '../utils/opensky.js'
 import { detectRunway }                           from '../utils/runway.js'
+import { timesFromTrack, isWrongTrack }           from '../utils/pending.js'
+import { lookupAirport }                          from '../data/airports.js'
 import { FLEET, APPROACH_TYPES,
          ALL_REGISTRATIONS, getTypeByReg }        from '../data/fleet.js'
 import { isAircraftActive }                       from '../state.js'
@@ -64,6 +66,9 @@ export async function renderDetail(root, params) {
         navigate('list')
       })
     })
+
+    // 早期存錯成同機其他班的航跡：不顯示，改為重新查詢（原資料不刪）
+    if (isWrongTrack(f.flightTrack, f.from)) f.flightTrack = null
 
     // Try to fetch track if none stored. Existing tracks are rendered as-is;
     // use Refresh or Save Changes to force a fresh pull after delayed FR24 data.
@@ -298,8 +303,15 @@ function _dateAfterActualTimeEdit(f, date, outTime, offTime) {
 
 async function fetchTrackFR24ForFlight(f) {
   let best = null
+  // 每日同班號可能是同一架飛機：有實際離地時間就只收同一天的航跡
+  const offMin = _hmToMin(f.offTime)
+  const offSecs = offMin == null ? [] : [f.date, _actualUtcDateForFlight(f)]
+    .map(d => Date.parse(`${d}T00:00:00Z`) / 1000 + offMin * 60).filter(Number.isFinite)
   for (const date of _trackDateCandidates(f)) {
     const track = await fetchTrackFR24(f.registration, date, f.from, f.to, f.flightNumber)
+    if (isWrongTrack(track, f.from)) continue   // 同機前後班的航跡，不可存成這一班
+    const airborne = track?.find(p => p.a > 0)
+    if (offSecs.length && airborne && offSecs.every(s => Math.abs(airborne.t - s) > 12 * 3600)) continue
     if (_isBetterTrack(track, best)) best = track
   }
   return best
@@ -350,6 +362,7 @@ async function tryFetchTrack(root, f, flightId, opts = {}) {
     // Strategy 1: OpenSky (direct browser + Worker proxy)
     let track = null
     if (ic && !tooOld) track = await fetchTrack(ic, midpoint)
+    if (isWrongTrack(track, f.from)) track = null
 
     // Strategy 2: FR24 via Worker proxy. Force-refresh always checks FR24,
     // and normal fetches also check it when OpenSky looks partial.
@@ -708,23 +721,30 @@ async function autoDetectRunway(root, track, destIata, flightId, opts = {}) {
   }
 }
 
-// ── Runway pre-fetch for Add Flight (no DOM, no Firestore) ──────────
+// ── Track pre-fetch for Add Flight (no DOM, no Firestore) ──────────
 /**
- * Add Flight 選航班時立即背景查跑道，回傳跑道字串或 null。
- * 只需 fn/date/reg/from/to，不需要 OOOI 時間。
+ * 新增航班時按需查航跡，推算落地跑道與 OUT/OFF/ON/IN 供預填。
+ * 沒有表定離場時間（depMs）就只查跑道，不推算時間。
+ * @returns {null|{runway:string|null, times:object|null}}
  */
-export async function fetchRunwayForFlight({ fn, date, rosterDate, reg, from, to }) {
+export async function fetchTrackDraft({ fn, date, rosterDate, reg, from, to, depMs }) {
   if (!reg || !date) return null
-  const track = await fetchTrackFR24ForFlight({
-    flightNumber: fn,
-    date,
-    rosterDate,
-    registration: reg,
-    from,
-    to,
-  })
-  if (!track?.length) return null
-  return detectRunway(track, to) ?? null
+  await Promise.all([lookupAirport(from), lookupAirport(to)]).catch(() => {})   // 補內建表沒有的座標
+  const f = { flightNumber: fn, date, rosterDate, registration: reg, from, to }
+  if (!Number.isFinite(depMs)) {
+    const track = await fetchTrackFR24ForFlight(f)
+    return track?.length ? { runway: detectRunway(track, to) ?? null, times: null } : null
+  }
+  // 每日同班號可能是同一架飛機：用表定時間確認是這一天的班才採用
+  let best = null
+  for (const d of _trackDateCandidates(f)) {
+    const track = await fetchTrackFR24(reg, d, from, to, fn)
+    const times = track && timesFromTrack(track, { from, to, depMs })
+    if (!times) continue
+    if (!best || _isBetterTrack(track, best.track)) best = { track, times }
+    if (times.offTime && times.inTime) break
+  }
+  return best && { runway: detectRunway(best.track, to) ?? null, times: best.times }
 }
 
 // ── Background Track Fetch (callable from add.js) ─────────────────
@@ -760,6 +780,8 @@ export async function backgroundFetchAndSaveTrack(uid, flightId, f) {
       }
     } catch (_) {}
   }
+
+  if (isWrongTrack(track, f.from)) track = null
 
   // Strategy 2: FR24 via Worker proxy
   if (f.registration && f.date && (!track?.length || _isTrackLikelyPartial(track, f))) {

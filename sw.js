@@ -1,5 +1,5 @@
 // Service Worker — Pilot Logbook
-const CACHE = 'logbook-v115'
+const CACHE = 'logbook-v116'
 const PRECACHE = [
   './',
   './index.html',
@@ -23,6 +23,7 @@ const PRECACHE = [
   './js/ui/ftl-card.js',
   './js/utils/time.js',
   './js/utils/ftl.js',
+  './js/utils/pending.js',
   './js/utils/experience.js',
   './js/utils/crew.js',
   './js/utils/nighttime.js',

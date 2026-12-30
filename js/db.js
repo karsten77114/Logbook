@@ -4,7 +4,8 @@
 import { getFirestore, collection, doc, setDoc, getDoc,
          getDocs, addDoc, updateDoc, deleteDoc,
          query, orderBy, where, limit, startAfter,
-         serverTimestamp, writeBatch, Timestamp }  from 'firebase/firestore'
+         serverTimestamp, writeBatch, Timestamp,
+         arrayUnion }  from 'firebase/firestore'
 import { getFirebaseApp }                           from './auth.js'
 
 let _db
@@ -28,6 +29,11 @@ export async function saveProfile(uid, data) {
     ...data,
     updatedAt: serverTimestamp(),
   }, { merge: true })
+}
+
+/** 待確認清單按「不用記」；用 arrayUnion，多裝置或連點不會互相覆蓋 */
+export async function dismissPendingLeg(uid, key) {
+  await setDoc(doc(db(), 'users', uid), { pendingDismissed: arrayUnion(key) }, { merge: true })
 }
 
 // ── Career ────────────────────────────────────

@@ -8,7 +8,8 @@ import { state, setCustomAircraft } from '../state.js'
 import { navigate, showToast }     from '../app.js'
 import { invalidateStats }                from './list.js'
 import { backgroundFetchAndSaveTrack,
-         fetchRunwayForFlight }           from './detail.js'
+         fetchTrackDraft }                from './detail.js'
+import { utcDateNear, utcDay }      from '../utils/pending.js'
 import { diffMin, normalizeHm,
          isValidHm, todayUTC }     from '../utils/time.js'
 import { calcNightTime }           from '../utils/nighttime.js'
@@ -114,6 +115,18 @@ function setAircraftStatus(root, st, detail) {
   const [txt, color] = map[st] || map.idle
   el.textContent = txt
   el.style.color = color
+  el.style.display = txt ? '' : 'none'
+}
+
+function setTimesStatus(root, st, detail) {
+  const el = root.querySelector('#times-status')
+  if (!el) return
+  const txt = {
+    loading: '⏳ 讀取航跡中…',
+    done:    `✈ ${detail} 由航跡推算，請核對。OFF／ON 約 ±1 分，OUT／IN 約 ±3 分。`,
+    empty:   '沒有可用的航跡，請手動輸入時間',
+  }[st] || ''
+  el.textContent = txt
   el.style.display = txt ? '' : 'none'
 }
 
@@ -338,10 +351,12 @@ function parseUrlParams() {
 
   const rosterDate = p.get('rosterDate') || p.get('date') || ''
   const stdLocal = p.get('std') || ''
+  const depMs = parseInt(p.get('dep') || '', 10)   // 表定離場 epoch ms（班表連結才有）
 
   return {
     flightNumber:       _normalizeFlightNumber(p.get('fn') || ''),
-    date:               rosterDate ? _utcDateFromRosterLocal(rosterDate, stdLocal) : todayUTC(),
+    date:               Number.isFinite(depMs) ? utcDay(depMs)
+                        : rosterDate ? _utcDateFromRosterLocal(rosterDate, stdLocal) : todayUTC(),
     rosterDate:         _dsToIso(rosterDate),
     from:               p.get('from') || '',
     to:                 p.get('to')   || '',
@@ -352,6 +367,7 @@ function parseUrlParams() {
     stdUtc:             stdLocal,              // HHMM local from roster e.g. "0745"
     staUtc:             p.get('sta')  || '',   // HHMM UTC
     blockMinutes:       parseInt(p.get('block') || '0', 10),
+    depMs,
     activityId:         p.get('act') || '',   // Roster 補記錄深連結 → 按需抓該班 crew
     rosterCrew,
   }
@@ -405,11 +421,23 @@ export function renderAdd(root) {
   // ── Next / Save ──────────────────────────────
   btnNext.addEventListener('click', async () => {
     if (btnNext.classList.contains('save')) {
-      await saveFlight(root, form, crewSlots, btnNext, tryAutoFillAircraft, () => _crewAutofillPromise)
+      const unreviewed = autoTimes.size && !timesReviewed
+      if (unreviewed || !validateStep(root, form, 1)) {
+        currentStep = 1
+        goToStep(root, currentStep, wizSteps)
+        updateNav(root, currentStep, btnBack, btnNext)
+        setWizardError(root, unreviewed ? '時間是由航跡推算，請先核對再儲存。' : '時間未填或格式不對，請檢查。')
+        return
+      }
+      saving = true
+      pageEl.inert = true      // 儲存期間不接受修改，避免存到一半的內容
+      try {
+        await saveFlight(root, form, crewSlots, btnNext, tryAutoFillAircraft, () => _crewAutofillPromise)
+      } finally { saving = false; pageEl.inert = false }
       return
     }
     if (!validateStep(root, form, currentStep)) return
-    collectStep(root, form, currentStep)
+    leaveStep()
     currentStep++
     goToStep(root, currentStep, wizSteps)
     updateNav(root, currentStep, btnBack, btnNext)
@@ -451,6 +479,81 @@ export function renderAdd(root) {
   // 使用者已選機號就不查也不覆蓋；同一 fn+date 只查一次，查不到就手動輸入。
   const _acLookups = new Map()   // `${fn}_${date}` → Promise<data|null>
   let _autoReg = ''              // 最近一次自動帶入的機號（使用者沒改過才允許換日期後重帶）
+
+  // ── 航跡推算時間 ──
+  // 只填空白欄位、只預填畫面；使用者看過 Times 這一步才允許儲存。
+  const autoTimes = new Set()    // 目前仍是自動帶入值的 input id；使用者一改就移除
+  let timesReviewed = false
+  let sched = { key: '', depMs: null }   // 選定班表航段的表定離場
+  let autoRunway = ''
+  let draftSeq = 0                       // 每次換航段或重查就 +1，較早的查詢結果作廢
+  let saving = false                     // 儲存期間不再改動表單
+  const pageEl = root.querySelector('.page')
+  const schedDep = () => (sched.key && sched.key === selectedKey() ? sched.depMs : null)
+
+  function clearAutoTimes({ force = false } = {}) {
+    draftSeq++
+    const rw = root.querySelector('#f-runway')
+    if (autoRunway && rw?.value === autoRunway) rw.value = form.runway = ''
+    autoRunway = ''
+    if (timesReviewed && !force) return      // 已核對過，不因日期校正而清掉
+    if (autoTimes.size) {
+      for (const id of autoTimes) {
+        const el = root.querySelector(`#${id}`)
+        if (el) { el.value = ''; el.classList.remove('est') }
+      }
+      autoTimes.clear()
+      const night = root.querySelector('#f-night')
+      if (night && !night.dataset.manual) { night.value = ''; form.nightTime = 0 }
+      root.querySelector('#c-block').textContent = root.querySelector('#c-flight').textContent = '—:——'
+      form.blockTime = form.flightTime = 0
+      recalc()
+    }
+    timesReviewed = false
+    setTimesStatus(root, 'idle')
+  }
+
+  async function applyTrackDraft(reg) {
+    const key  = selectedKey()
+    const from = (root.querySelector('#f-from')?.value || form.from || '').toUpperCase()
+    const to   = (root.querySelector('#f-to')?.value   || form.to   || '').toUpperCase()
+    const [fn, date] = key.split('_')
+    if (saving || !key || !reg || !from || !to || date > todayUTC()) return
+    const depMs = schedDep()
+    const seq = ++draftSeq
+    if (Number.isFinite(depMs)) setTimesStatus(root, 'loading')
+
+    const draft = await fetchTrackDraft({ fn, date, rosterDate: form.rosterDate, reg, from, to, depMs }).catch(() => null)
+    if (seq !== draftSeq || saving || !pageEl.isConnected || selectedKey() !== key || form.registration !== reg) return
+
+    const rwEl = root.querySelector('#f-runway')
+    if (draft?.runway && rwEl && !rwEl.value) {
+      autoRunway = rwEl.value = form.runway = draft.runway
+      showToast(`Runway ${draft.runway} auto-detected`, 'success')
+    }
+    if (!Number.isFinite(depMs)) return
+
+    const filled = []
+    for (const [id, name] of [['f-out', 'outTime'], ['f-off', 'offTime'], ['f-on', 'onTime'], ['f-in', 'inTime']]) {
+      const el = root.querySelector(`#${id}`)
+      const val = (draft?.times?.[name] || '').replace(':', '')
+      if (!el || !val || el.value) continue
+      el.value = val
+      el.classList.add('est')
+      autoTimes.add(id)
+      filled.push(id.slice(2).toUpperCase())
+    }
+    if (filled.length) { timesReviewed = false; recalc() }
+    setTimesStatus(root, filled.length ? 'done' : 'empty', filled.join('／'))
+  }
+
+  function leaveStep() {
+    const depMs = schedDep()
+    collectStep(root, form, currentStep, depMs)
+    if (currentStep !== 1) return
+    timesReviewed = true                                    // 離開 Times 這一步＝使用者看過推算值
+    if (depMs != null) sched.key = selectedKey()            // 日期可能剛校正過，仍是同一班
+  }
 
   let activeLookup = ''
   function selectedKey() {
@@ -501,6 +604,7 @@ export function renderAdd(root) {
   async function tryAutoFillAircraft({ quiet = true } = {}) {
     const key = selectedKey()
     if (_userReg()) return null
+    if (activeLookup && activeLookup !== key) clearAutoTimes()
     if (activeLookup !== key && _autoReg) {
       _autoReg = form.registration = form.aircraftType = ''
       root.querySelector('#f-reg').value = ''
@@ -531,28 +635,20 @@ export function renderAdd(root) {
       if (_autoReg === data.aircraft) { setAircraftStatus(root, 'done', _autoReg); return data }
       if (!await applyAircraftData(data, key)) return data
 
-      // 背景查落地跑道（過去航班才有 ADS-B track）
-      const _from = form.from || root.querySelector('#f-from')?.value || ''
-      const _to   = form.to   || root.querySelector('#f-to')?.value   || ''
-      const reg = String(data.aircraft).toUpperCase()
-      if (date <= todayUTC() && _from && _to) {
-        fetchRunwayForFlight({ fn, date, rosterDate: form.rosterDate, reg, from: _from, to: _to })
-          .then(runway => {
-            if (!runway || selectedKey() !== key || form.registration !== reg) return
-            form.runway = runway
-            const rwEl = root.querySelector('#f-runway')
-            if (rwEl && !rwEl.value) {
-              rwEl.value = runway
-              showToast(`Runway ${runway} auto-detected`, 'success')
-            }
-          })
-          .catch(() => {})
-      }
+      // 背景抓航跡，帶入落地跑道與推算時間（過去航班才有）
+      applyTrackDraft(String(data.aircraft).toUpperCase())
       return data
     })().catch(() => null)
     return lookup
   }
 
+  // 使用者改了航段：先前推算的時間不再適用，須重新帶入並核對
+  ;['f-fn', 'f-date', 'f-from', 'f-to'].forEach(id => {
+    root.querySelector(`#${id}`)?.addEventListener('change', () => {
+      clearAutoTimes({ force: true })
+      if (form.registration && !_autoReg || id === 'f-from' || id === 'f-to') applyTrackDraft(form.registration)
+    })
+  })
   root.querySelector('#f-fn')?.addEventListener('blur', () => tryAutoFillAircraft())
   root.querySelector('#f-date')?.addEventListener('change', () => tryAutoFillAircraft())
 
@@ -599,6 +695,8 @@ export function renderAdd(root) {
     input?.addEventListener('input', e => {
       // 純數字 + 限 4 碼（避免貼上或某些鍵盤帶入非數字字元）
       e.target.value = e.target.value.replace(/\D/g, '').slice(0, 4)
+      e.target.classList.remove('est')
+      autoTimes.delete(e.target.id)
       recalc()
       if (e.target.value.length === 4) {
         const nextId = OOOI_IDS[i + 1]
@@ -616,6 +714,8 @@ export function renderAdd(root) {
     form.aircraftType = getTypeByReg(e.target.value)
     const el = root.querySelector('#f-type-display')
     if (el) el.textContent = form.aircraftType || '—'
+    clearAutoTimes({ force: true })
+    applyTrackDraft(form.registration)
   })
 
   // ── Step 3 — approach select ──────────────────
@@ -683,7 +783,7 @@ export function renderAdd(root) {
   // ── 步驟標籤自由跳轉 ─────────────────────────
   root.querySelectorAll('.step-lbl').forEach((lbl, idx) => {
     lbl.addEventListener('click', () => {
-      collectStep(root, form, currentStep)  // 儲存目前步驟資料
+      leaveStep()  // 儲存目前步驟資料
       currentStep = idx
       goToStep(root, currentStep, wizSteps)
       updateNav(root, currentStep, btnBack, btnNext)
@@ -694,6 +794,8 @@ export function renderAdd(root) {
   // Initial state
   updateNav(root, 0, btnBack, btnNext)
   renderSheetList(sheetList, crewSlots, -1, '')
+
+  sched = { key: selectedKey(), depMs: prefill.depMs }
 
   // 已有 fn+date 來源（Roster 補記錄按鈕 / PegaSys 連結）但沒帶機號 → 立即查
   if (prefill.flightNumber && prefill.date && !prefill.registration) {
@@ -726,6 +828,8 @@ export function renderAdd(root) {
     const cached = getCachedAddFlightData(state.user.uid, leg.enrichKey)
     const cachedCockpit = cached?.status === 'ready' ? cached.data?.cockpit : null
 
+    clearAutoTimes({ force: true })
+    sched = { key: selectedKey(), depMs: leg.depMs }
     // 背景暖機只預載 crew；機號在選定航班後才按需查一次
     tryAutoFillAircraft({ quiet: false })
 
@@ -827,7 +931,7 @@ async function _loadRosterPicker(root, form, prefill, onPick) {
       listEl.querySelectorAll('.rp-row').forEach(r => r.classList.remove('rp-selected'))
       row.classList.add('rp-selected')
 
-      onPick({ fn, date, rosterDate, from, to, activityId: row.dataset.act || null, enrichKey: leg.enrichKey || '' })
+      onPick({ fn, date, rosterDate, from, to, depMs: leg.depMs, activityId: row.dataset.act || null, enrichKey: leg.enrichKey || '' })
     })
   })
 }
@@ -946,13 +1050,17 @@ function validateStep(root, form, step) {
       showToast('Please enter OUT / IN times (HHMM)', 'error'); return false
     }
   }
+  if (step === 1 && ['f-off', 'f-on'].some(id => { const v = root.querySelector(`#${id}`)?.value; return v && !isValidHm(v) })) {
+    setWizardError(root, 'OFF / ON times must be HHMM.')
+    showToast('OFF / ON times must be HHMM', 'error'); return false
+  }
   setWizardError(root, '')
   return true
 }
 
 // ── Collect ───────────────────────────────────
 
-function collectStep(root, form, step) {
+function collectStep(root, form, step, depMs = null) {
   if (step === 0) {
     form.date         = root.querySelector('#f-date')?.value || ''
     form.flightNumber = _normalizeFlightNumber(root.querySelector('#f-fn')?.value || '')
@@ -966,7 +1074,8 @@ function collectStep(root, form, step) {
     form.offTime  = normalizeHm(root.querySelector('#f-off')?.value || '')
     form.onTime   = normalizeHm(root.querySelector('#f-on')?.value  || '')
     form.inTime   = normalizeHm(root.querySelector('#f-in')?.value  || '')
-    const actualDate = _utcDateFromRosterUtcTime(form.rosterDate, form.offTime || form.outTime)
+    const actualDate = utcDateNear(depMs, form.offTime || form.outTime) ||
+      _utcDateFromRosterUtcTime(form.rosterDate, form.offTime || form.outTime)
     if (actualDate) {
       form.date = actualDate
       const dateEl = root.querySelector('#f-date')
@@ -1184,6 +1293,7 @@ function step2Html(form) {
                    value="${o.val || ''}">
           </div>`).join('')}
       </div>
+      <div id="times-status" class="times-status" style="display:none" aria-live="polite"></div>
 
       <div class="calc-strip">
         <div class="calc-box">
