@@ -16,6 +16,7 @@ import { APPROACH_TYPES,
          ALL_REGISTRATIONS,
          getTypeByReg }            from '../data/fleet.js'
 import { ALL_AIRPORT_CODES,
+         getAirportCoords,
          lookupAirport }           from '../data/airports.js'
 import { isAircraftActive,
          isCrewActive }            from '../state.js'
@@ -107,7 +108,7 @@ function setAircraftStatus(root, st, detail) {
     loading: ['⏳ 查詢派遣機號中…',                   'var(--text-dim,#888)'],
     done:    [`✓ 已帶入 ${detail || '派遣機號'}`,   'var(--green,#1a7838)'],
     empty:   ['目前查無派遣機號，可先手動輸入',       'var(--accent,#a06818)'],
-    error:   ['✕ 機號查詢暫時失敗，儲存前會再試一次', '#c0392b'],
+    error:   ['✕ 機號查詢失敗，可手動輸入',           '#c0392b'],
     idle:    ['', ''],
   }
   const [txt, color] = map[st] || map.idle
@@ -304,42 +305,23 @@ function _utcDateFromRosterUtcTime(rosterDate, utcHm) {
   return (h * 60 + m) >= 16 * 60 ? _addDaysIso(iso, -1) : iso
 }
 
-function _sleep(ms) {
-  return new Promise(resolve => setTimeout(resolve, ms))
-}
-
-function _dateCandidatesForGate(form, date) {
-  const out = []
-  ;[date, form.date, form.rosterDate].forEach(d => {
-    const iso = _dsToIso(d || '')
-    if (iso && !out.includes(iso)) out.push(iso)
-  })
-  return out
-}
-
-async function _fetchGateInfo(fn, date, { attempts = 2 } = {}) {
-  let lastErr = null
-  for (let i = 0; i < attempts; i++) {
-    const ctrl = new AbortController()
-    const timer = setTimeout(() => ctrl.abort(), 18000)
-    try {
-      const qs = new URLSearchParams({ fno: fn, date, _: String(Date.now()) })
-      const resp = await fetch(`${WORKER_URL}/api/gate?${qs}`, {
-        cache: 'no-store',
-        signal: ctrl.signal,
-      })
-      const data = await resp.json().catch(() => ({}))
-      if (!resp.ok) throw Object.assign(new Error(data.error || `HTTP ${resp.status}`), { status: resp.status })
-      return data
-    } catch (e) {
-      lastErr = e
-      if (e.status === 401 || e.status === 403 || (e.status && e.status < 500 && e.status !== 429)) break
-      if (i < attempts - 1) await _sleep(800 * (i + 1))
-    } finally {
-      clearTimeout(timer)
-    }
+// 機號查詢：同 Worker GET /api/aircraft（UTC 航班日），回傳 {aircraft, acType, source}。
+// 單次請求、不重試；同一 fn+date 在本頁只查一次（見 renderAdd 內 _acLookups）。
+async function _fetchAircraftInfo(fn, date) {
+  const ctrl = new AbortController()
+  const timer = setTimeout(() => ctrl.abort(), 18000)
+  try {
+    const qs = new URLSearchParams({ fno: fn, date })
+    const token = await state.user.getIdToken()
+    const resp = await fetch(`${WORKER_URL}/api/aircraft?${qs}`, {
+      headers: { Authorization: 'Bearer ' + token }, signal: ctrl.signal, redirect: 'error', cache: 'no-store',
+    })
+    const data = await resp.json().catch(() => ({}))
+    if (!resp.ok) throw Object.assign(new Error(data.error || `HTTP ${resp.status}`), { status: resp.status })
+    return data
+  } finally {
+    clearTimeout(timer)
   }
-  throw lastErr
 }
 
 function parseUrlParams() {
@@ -456,31 +438,48 @@ export function renderAdd(root) {
     root.querySelector(`#${id}`)?.addEventListener('blur', async e => {
       const code = (e.target.value || '').toUpperCase().trim()
       if (code.length !== 3) return
+      // 內建表 / 本機快取已有就不打 Worker（lookupAirport 內也是本地優先）
+      if (getAirportCoords(code)) return
       const result = await lookupAirport(code)
       // If coords were newly fetched (not in built-in), recalc night time
       if (result) recalc()
     })
   })
 
-  // ── Step 1 — 機號自動帶入（Worker /api/gate，AeroDataBox，免 LIDO）──
-  // fn + date 一齊知道後查實際派遣機號，自動填入 Step 3 Registration/Type
-  let _lastAcLookupSuccess = ''
-  let _acLookupInflight = null
-  async function applyGateData(data, lookupKey = '') {
-    if (!data?.aircraft) return false
+  // ── Step 1 — 機號自動帶入（Worker /api/aircraft，UTC 航班日）──
+  // fn + date 一齊知道後查實際派遣機號，自動填入 Step 3 Registration/Type。
+  // 使用者已選機號就不查也不覆蓋；同一 fn+date 只查一次，查不到就手動輸入。
+  const _acLookups = new Map()   // `${fn}_${date}` → Promise<data|null>
+  let _autoReg = ''              // 最近一次自動帶入的機號（使用者沒改過才允許換日期後重帶）
 
-    const reg  = data.aircraft.toUpperCase()
+  let activeLookup = ''
+  function selectedKey() {
+    const fn = _normalizeFlightNumber(root.querySelector('#f-fn')?.value ?? form.flightNumber)
+    const date = _dsToIso(root.querySelector('#f-date')?.value ?? form.date)
+    return fn && date ? fn + '_' + date : ''
+  }
+  function _userReg() {
+    const reg = root.querySelector('#f-reg')?.value || form.registration || ''
+    return reg && reg !== _autoReg ? reg : ''
+  }
+
+  async function applyAircraftData(data, key) {
+    if (!data?.aircraft) return false
+    if (_userReg() || key !== selectedKey()) return false
+
+    const reg  = String(data.aircraft).toUpperCase()
     // 已知機號優先用本地機隊資料的簡寫型號（如 A321-252NX），
-    // Worker/AeroDataBox 回傳的 acType 是完整名稱（如 "Airbus A321 NEO"），只在機號未知時當備援
+    // LIDO 回傳的機型，只在機號未知時當備援
     const type = getTypeByReg(reg) || data.acType || form.aircraftType
 
     // 若該機號不在現有機隊/自訂清單，自動加入自訂機隊
     const known = ALL_REGISTRATIONS.includes(reg) || getCustomAircraft().some(a => a.reg === reg)
     if (!known) await addCustomAircraftEntry(reg, type)
 
+    if (_userReg() || key !== selectedKey()) return false
     form.registration = reg
     form.aircraftType = type
-    if (lookupKey) _lastAcLookupSuccess = lookupKey
+    _autoReg = reg
 
     // 同步 Step 3 UI（無論目前在哪一步都先更新好，使用者翻到時就看到）
     const regSel = root.querySelector('#f-reg')
@@ -499,45 +498,47 @@ export function renderAdd(root) {
     return true
   }
 
-  async function tryAutoFillAircraft({ force = false, quiet = true } = {}) {
-    const fn   = _normalizeFlightNumber(root.querySelector('#f-fn')?.value || form.flightNumber)
-    const date = root.querySelector('#f-date')?.value || form.date
-    if (!fn || !date) return
-    const dates = _dateCandidatesForGate(form, date)
-    const key = `${fn}_${dates.join('|')}`
-    if (!force && key === _lastAcLookupSuccess && form.registration) return
-    if (_acLookupInflight && !force) return _acLookupInflight
-
-    _acLookupInflight = (async () => {
+  async function tryAutoFillAircraft({ quiet = true } = {}) {
+    const key = selectedKey()
+    if (_userReg()) return null
+    if (activeLookup !== key && _autoReg) {
+      _autoReg = form.registration = form.aircraftType = ''
+      root.querySelector('#f-reg').value = ''
+      root.querySelector('#f-type-display').textContent = '—'
+      setAircraftStatus(root, 'idle')
+    }
+    activeLookup = key
+    if (!key) return null
+    const [fn, date] = key.split('_')
+    if (!/^JX\d{1,4}$/.test(fn)) return null
+    const lookup = (async () => {
       if (!quiet) setAircraftStatus(root, 'loading')
-      let data = null
-      for (const d of dates) {
-        try {
-          const result = await _fetchGateInfo(fn, d)
-          if (result?.aircraft) {
-            data = result
-            break
-          }
-        } catch (_) {
-          // Try the next date candidate. Gate data may be keyed by UTC date
-          // or roster local date around 0000Z boundary flights.
-        }
+      let data
+      try {
+        if (!_acLookups.has(key)) _acLookups.set(key, _fetchAircraftInfo(fn, date))
+        data = await _acLookups.get(key)
+      } catch (_) {
+        _acLookups.delete(key)
+        if (selectedKey() === key && !_userReg()) setAircraftStatus(root, 'error')
+        return null
       }
+      if (selectedKey() !== key || _userReg()) return null
       if (!data?.aircraft) {
         if (!quiet) setAircraftStatus(root, 'empty')
         return null
       }
 
-      await applyGateData(data, key)
+      if (_autoReg === data.aircraft) { setAircraftStatus(root, 'done', _autoReg); return data }
+      if (!await applyAircraftData(data, key)) return data
 
       // 背景查落地跑道（過去航班才有 ADS-B track）
       const _from = form.from || root.querySelector('#f-from')?.value || ''
       const _to   = form.to   || root.querySelector('#f-to')?.value   || ''
-      const reg = data.aircraft.toUpperCase()
+      const reg = String(data.aircraft).toUpperCase()
       if (date <= todayUTC() && _from && _to) {
         fetchRunwayForFlight({ fn, date, rosterDate: form.rosterDate, reg, from: _from, to: _to })
           .then(runway => {
-            if (!runway) return
+            if (!runway || selectedKey() !== key || form.registration !== reg) return
             form.runway = runway
             const rwEl = root.querySelector('#f-runway')
             if (rwEl && !rwEl.value) {
@@ -548,19 +549,12 @@ export function renderAdd(root) {
           .catch(() => {})
       }
       return data
-    })()
-    try {
-      return await _acLookupInflight
-    } catch (_) {
-      if (!quiet) setAircraftStatus(root, 'error')
-      return null
-    } finally {
-      _acLookupInflight = null
-    }
+    })().catch(() => null)
+    return lookup
   }
 
   root.querySelector('#f-fn')?.addEventListener('blur', () => tryAutoFillAircraft())
-  root.querySelector('#f-date')?.addEventListener('change', () => tryAutoFillAircraft({ force: true }))
+  root.querySelector('#f-date')?.addEventListener('change', () => tryAutoFillAircraft())
 
   // ── Step 2 — time calc ───────────────────────
   const blockVal  = root.querySelector('#c-block')
@@ -617,6 +611,7 @@ export function renderAdd(root) {
 
   // ── Step 3 — registration select ─────────────
   root.querySelector('#f-reg')?.addEventListener('change', e => {
+    _autoReg = ''
     form.registration = e.target.value
     form.aircraftType = getTypeByReg(e.target.value)
     const el = root.querySelector('#f-type-display')
@@ -729,14 +724,10 @@ export function renderAdd(root) {
   // 載入 Roster 選擇器（若已有 prefill 則隱藏）
   _loadRosterPicker(root, form, prefill, async (leg) => {
     const cached = getCachedAddFlightData(state.user.uid, leg.enrichKey)
-    const cachedGate = cached?.status === 'ready' ? cached.data?.gate : null
     const cachedCockpit = cached?.status === 'ready' ? cached.data?.cockpit : null
 
-    if (cachedGate?.aircraft) {
-      await applyGateData(cachedGate)
-    } else {
-      tryAutoFillAircraft({ quiet: false })
-    }
+    // 背景暖機只預載 crew；機號在選定航班後才按需查一次
+    tryAutoFillAircraft({ quiet: false })
 
     // 按需抓「該班」crew → 自動帶入駕駛艙（PIC 第一）；過程顯示狀態
     if (cachedCockpit?.length) {
@@ -1018,7 +1009,7 @@ async function saveFlight(root, form, crewSlots, btn, ensureAircraft, getCrewAut
 
     if (!form.registration && form.flightNumber && form.date && ensureAircraft) {
       btn.textContent = 'Fetching aircraft…'
-      await ensureAircraft({ force: true, quiet: false })
+      await ensureAircraft({ quiet: false })
       collectStep(root, form, 2)
     }
 

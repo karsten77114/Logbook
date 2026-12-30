@@ -204,9 +204,13 @@ export function getAirportCoords(iata) {
 // ── Worker 端點 ───────────────────────────────────────────────────────
 const _WORKER = 'https://jx-briefing.karsten77114.workers.dev'
 
+// 省額度：同一代碼同時只發一個請求；本次開啟 App 查不到的代碼不再重查
+const _inflight = new Map()
+const _misses   = new Set()
+
 /**
  * 非同步查詢機場資料（含自動 cache）
- * 查詢順序：內建表 → localStorage → Worker API（AeroDataBox）
+ * 查詢順序：內建表 → localStorage → Worker API（OurAirports）
  * @param {string} iata  3-letter IATA code
  * @returns {Promise<{iata, name, city, lat, lon} | null>}
  */
@@ -225,14 +229,25 @@ export async function lookupAirport(iata) {
   const cache = _lsRead()
   if (cache[code]?.lat != null) return cache[code]
 
-  // 3. Worker API
+  // 3. Worker API（僅限合法 IATA 格式，且未曾查無）
+  if (!/^[A-Z]{3}$/.test(code) || _misses.has(code)) return null
+  if (_inflight.has(code)) return _inflight.get(code)
+  const p = _fetchAirport(code).finally(() => _inflight.delete(code))
+  _inflight.set(code, p)
+  return p
+}
+
+async function _fetchAirport(code) {
   try {
     const res = await fetch(`${_WORKER}/api/airport?iata=${code}`, {
       signal: AbortSignal.timeout(8000),
     })
-    if (!res.ok) return null
+    if (!res.ok) {
+      if (res.status === 404) _misses.add(code)
+      return null
+    }
     const data = await res.json()
-    if (data.lat == null) return null
+    if (data.lat == null) { _misses.add(code); return null }
 
     const entry = {
       iata: code,
@@ -244,6 +259,7 @@ export async function lookupAirport(iata) {
     }
 
     // Save to localStorage for future sync access
+    const cache = _lsRead()
     cache[code] = entry
     _lsWrite(cache)
 

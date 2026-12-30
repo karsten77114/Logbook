@@ -437,23 +437,6 @@ export async function fetchCrewForActivity(uid, activityId) {
 
 const _crewInflight = new Map()
 
-async function _fetchGateInfoForEnrichment(fn, date) {
-  const ctrl = new AbortController()
-  const timer = setTimeout(() => ctrl.abort(), 18000)
-  try {
-    const qs = new URLSearchParams({ fno: fn, date, _: String(Date.now()) })
-    const resp = await fetch(`${WORKER_URL}/api/gate?${qs}`, {
-      cache: 'no-store',
-      signal: ctrl.signal,
-    })
-    const data = await resp.json().catch(() => ({}))
-    if (!resp.ok) throw Object.assign(new Error(data.error || `HTTP ${resp.status}`), { status: resp.status })
-    return data
-  } finally {
-    clearTimeout(timer)
-  }
-}
-
 function _isRosterLegDeparted(leg, today, nowHhmm) {
   if (leg.dateDs < today) return true
   if (leg.dateDs > today) return false
@@ -520,15 +503,7 @@ export async function warmAddFlightData(uid) {
       cache.items[key] = { status: 'loading', t: Date.now(), data: { leg } }
       _enrichSave(uid, cache)
 
-      let gate = null
-      for (const d of [leg.dateIso, leg.rosterDate]) {
-        if (!d) continue
-        try {
-          const g = await _fetchGateInfoForEnrichment(leg.flightNumber, d)
-          if (g?.aircraft) { gate = g; break }
-        } catch {}
-      }
-
+      // 省額度：背景暖機只預載 crew，不查機號 / gate（機號改在 Add Flight 按需查 /api/aircraft）
       let cockpit = null
       if (leg.activityId) {
         try {
@@ -537,17 +512,12 @@ export async function warmAddFlightData(uid) {
         } catch {}
       }
 
-      const hasData = Boolean(gate?.aircraft) || Boolean(cockpit?.length)
+      const hasData = Boolean(cockpit?.length)
       cache.items[key] = {
         status: hasData ? 'ready' : 'empty',
         t: Date.now(),
         data: {
           leg,
-          gate: gate ? {
-            aircraft: gate.aircraft || '',
-            acType: gate.acType || '',
-            aircraftHex: gate.aircraftHex || '',
-          } : null,
           cockpit: cockpit || [],
         },
       }
