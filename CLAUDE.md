@@ -5,7 +5,7 @@
 ## 開始前
 
 1. 讀 `.agent-project.yml`、`AGENTS.md`、`CLOUD_DEVELOPMENT.md`。
-2. 若上層存在 `../../../PROJECT_CONTEXT.md`、`../../../000_Agent/AGENT_ROUTING.md`、`../../../000_Agent/memory/MEMORY.md` 及 `.agent-project.yml` 列出的 memory 檔，可一併參考；不存在就略過。
+2. 若上層存在 `~/Library/Mobile Documents/com~apple~CloudDocs/Karsten-Agent/PROJECT_CONTEXT.md`、`~/Library/Mobile Documents/com~apple~CloudDocs/Karsten-Agent/000_Agent/AGENT_ROUTING.md`、`~/Library/Mobile Documents/com~apple~CloudDocs/Karsten-Agent/000_Agent/memory/MEMORY.md` 及 `.agent-project.yml` 列出的 memory 檔，可一併參考；不存在就略過。
 
 ## 規則
 
