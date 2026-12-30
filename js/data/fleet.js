@@ -28,6 +28,7 @@ export const FLEET = {
   'B-58211': { type: 'A321-252NX', airline: 'Starlux Airlines', icao24: null },
   'B-58212': { type: 'A321-252NX', airline: 'Starlux Airlines', icao24: null },
   'B-58213': { type: 'A321-252NX', airline: 'Starlux Airlines', icao24: null },
+  'B-58214': { type: 'A321-252NX', airline: 'Starlux Airlines', icao24: null },
 
   // APEX 訓練中心 DA40-NG（單發）
   'B-88001': { type: 'DA40-NG', airline: 'APEX', icao24: null },

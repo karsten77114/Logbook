@@ -1319,7 +1319,8 @@ function step2Html(form) {
 function step3Html(form) {
   // 顯示 Active 飛機 + localStorage 自訂機號
   const activeRegs   = ALL_REGISTRATIONS.filter(r => isAircraftActive(r))
-  const customAC     = getCustomAircraft()
+  // 內建清單已有的機號不重複列出
+  const customAC     = getCustomAircraft().filter(a => !ALL_REGISTRATIONS.includes(a.reg))
   const regOptions   = activeRegs.map(r => {
     const type = getTypeByReg(r)
     const sel  = r === form.registration ? ' selected' : ''

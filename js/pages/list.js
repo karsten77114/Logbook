@@ -808,7 +808,7 @@ function _paintAirplaneList(root) {
     byType[type].push({ reg, ...info, type })
   }
 
-  const customAC = state.customAircraft || []
+  const customAC = (state.customAircraft || []).filter(a => !ALL_REGISTRATIONS.includes(a.reg))
   const customSection = customAC.length
     ? `<div class="hub-section-label">Custom</div>
        <div class="hub-list">
