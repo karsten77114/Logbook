@@ -5,7 +5,7 @@ import { getFlights, getAllFlights,
          getCareer, saveCareer,
          getCrew, saveCrew, deleteCrew,
          getAircraftSettings, saveAircraftSettings,
-         saveCustomAircraftList }                   from '../db.js'
+         updateCustomAircraft }                     from '../db.js'
 import { state, setCareer, setCrew,
          setAircraftSettings, setCustomAircraft,
          isAircraftActive, isCrewActive }            from '../state.js'
@@ -776,15 +776,12 @@ function showAircraftAddSheet(root) {
 
     if (getTypeByReg(reg, state.customAircraft || [])) { showToast('Already in list', 'error'); return }
 
-    const updated = [...(state.customAircraft || []), { reg, type }]
-    setCustomAircraft(updated)
     try {
-      await saveCustomAircraftList(state.user.uid, updated)
+      setCustomAircraft(await updateCustomAircraft(state.user.uid, l => [...l, { reg, type, confirmed: true }]))
       overlay.remove()
       _paintAirplaneList(root)
       showToast('Aircraft added', 'success')
     } catch (e) {
-      setCustomAircraft(state.customAircraft.filter(a => a.reg !== reg))
       showToast('Save failed', 'error')
     }
   })
@@ -892,25 +889,25 @@ function showCustomAircraftEditSheet(root, entry) {
     const type = (overlay.querySelector('#ace-type').value || '').trim()
     if (!reg || !type) { showToast('Registration and type required', 'error'); return }
     if (reg !== entry.reg && getTypeByReg(reg, state.customAircraft || [])) { showToast('Already in list', 'error'); return }
-    const updated = (state.customAircraft || []).map(a =>
-      a.reg === entry.reg ? { reg, type } : a
-    )
-    setCustomAircraft(updated)
     try {
-      await saveCustomAircraftList(state.user.uid, updated)
+      setCustomAircraft(await updateCustomAircraft(state.user.uid, l => {
+        // 別台裝置可能剛加了同一個機號，要看雲端最新清單
+        if (reg !== entry.reg && getTypeByReg(reg, l)) throw new Error('Already in list')
+        return l.map(a => (a.reg === entry.reg ? { reg, type, confirmed: true } : a))
+      }))
       overlay.remove()
       _paintAirplaneList(root)
       showToast('Updated', 'success')
     } catch (e) {
-      showToast('Save failed', 'error')
+      showToast(e.message === 'Already in list' ? e.message : 'Save failed', 'error')
     }
   })
 
   overlay.querySelector('#ace-del').addEventListener('click', async () => {
     if (!confirm(`Remove ${entry.reg}?`)) return
-    const updated = (state.customAircraft || []).filter(a => a.reg !== entry.reg)
-    setCustomAircraft(updated)
-    await saveCustomAircraftList(state.user.uid, updated)
+    try {
+      setCustomAircraft(await updateCustomAircraft(state.user.uid, l => l.filter(a => a.reg !== entry.reg)))
+    } catch (e) { showToast('Remove failed', 'error'); return }
     overlay.remove()
     _paintAirplaneList(root)
     showToast('Removed', 'success')

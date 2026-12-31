@@ -72,6 +72,13 @@ export function isExactType(type) {
   return KNOWN_TYPES.includes(type)
 }
 
+/** 可以直接拿來存的機型：內建、完整型號，或使用者親自確認過的；舊版自動存入的籠統機型回空字串 */
+export function getTrustedType(reg, custom = []) {
+  if (FLEET[reg]) return FLEET[reg].type
+  const own = custom.find(a => a.reg === reg)
+  return own && (own.confirmed || isExactType(own.type)) ? own.type : ''
+}
+
 // 所有 registrations 清單（排序）
 export const ALL_REGISTRATIONS = Object.keys(FLEET).sort()
 

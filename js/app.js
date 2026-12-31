@@ -11,7 +11,7 @@ import { state, setUser,
 import { getProfile, getCrew,
          getAircraftSettings,
          getCustomAircraftList,
-         saveCustomAircraftList } from './db.js'
+         updateCustomAircraft } from './db.js'
 import { dedupeCustomAircraft }  from './data/fleet.js'
 import { renderLogin }           from './pages/login.js'
 import { renderDashboard }       from './pages/dashboard.js'
@@ -97,7 +97,7 @@ async function loadUserData(uid) {
   // 內建機隊已收錄的機號，自訂那筆就清掉；讀取失敗時清單為空，不會觸發寫回
   const ownAircraft = dedupeCustomAircraft(customAircraft)
   setCustomAircraft(ownAircraft)
-  if (ownAircraft.length !== customAircraft.length) saveCustomAircraftList(uid, ownAircraft).catch(() => {})
+  if (ownAircraft.length !== customAircraft.length) updateCustomAircraft(uid, l => l).then(setCustomAircraft).catch(() => {})
 
   // App 一開就 fire-and-forget 喚醒 Render（/health 不碰 PegaSys），等真正抓班表時已暖機
   warmRosterService().catch(() => {})

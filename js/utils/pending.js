@@ -92,6 +92,24 @@ export function utcDateNear(depMs, hhmm) {
   return utcDay(ms)
 }
 
+/**
+ * 編輯航班後的 UTC 日期：使用者改了日期就照用；時間沒動就不動日期；
+ * 只改時間時，取離原本時刻最近的那一天（不假設出發地在 UTC+8）。原本沒有時間可比也不動日期。
+ */
+export function dateAfterEdit(old, next) {
+  if (next.date !== old.date) return next.date
+  const time = f => String(f.offTime || f.outTime || '').replace(':', '').padStart(4, '0')
+  const was = time(old), now = time(next)
+  if (was === now) return old.date
+  const at = (day, t) => Date.parse(`${day}T${t.slice(0, 2)}:${t.slice(2)}:00Z`)
+  const from = (old.offTime || old.outTime) ? at(old.date, was) : NaN
+  const same = at(old.date, now)
+  if (!Number.isFinite(from) || !Number.isFinite(same)) return old.date
+  const day = [same - 86400000, same, same + 86400000]
+    .sort((a, b) => Math.abs(a - from) - Math.abs(b - from))[0]
+  return utcDay(day)
+}
+
 /** 已過表定到達時間、尚未登錄的航段，新到舊 */
 export function pendingLegs({ flights = [], pairings = null, nowMs = Date.now(), days = PENDING_DAYS, dismissed = [] }) {
   const logged = flights.filter(f => !isSimulator(f)).map(flightEntry).filter(e => e.day)

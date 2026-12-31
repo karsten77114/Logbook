@@ -2,7 +2,7 @@
 // Add Flight — 5-Step Wizard (Prototype Design)
 // ══════════════════════════════════════════════
 import { addFlight, saveCrew,
-         saveCustomAircraftList,
+         updateCustomAircraft,
          getFlightsByDate }        from '../db.js'
 import { state, setCustomAircraft } from '../state.js'
 import { navigate, showToast }     from '../app.js'
@@ -15,7 +15,7 @@ import { diffMin, normalizeHm,
 import { calcNightTime }           from '../utils/nighttime.js'
 import { APPROACH_TYPES,
          ALL_REGISTRATIONS,
-         getTypeByReg, isExactType,
+         getTypeByReg, getTrustedType, isExactType,
          KNOWN_TYPES }             from '../data/fleet.js'
 import { ALL_AIRPORT_CODES,
          getAirportCoords,
@@ -282,13 +282,11 @@ function _promptPrefilledCrew(rc) {
 function getCustomAircraft() {
   return state.customAircraft || []
 }
-async function addCustomAircraftEntry(reg, type) {
-  const list = getCustomAircraft()
-  if (!getTypeByReg(reg, list)) {
-    const updated = [...list, { reg, type }]
-    await saveCustomAircraftList(state.user.uid, updated)
-    setCustomAircraft(updated)
-  }
+async function addCustomAircraftEntry(reg, type, { confirmed = false } = {}) {
+  setCustomAircraft(await updateCustomAircraft(state.user.uid, list => (
+    getTrustedType(reg, list) ? list
+      : [...list.filter(a => a.reg !== reg), confirmed ? { reg, type, confirmed } : { reg, type }]
+  )))
 }
 
 // ── URL params prefill (Roster / KneeBoard integration) ─
@@ -389,7 +387,7 @@ export function renderAdd(root) {
     outTime: '', offTime: '', onTime: '', inTime: '',
     blockTime: 0, flightTime: 0, nightTime: 0,
     registration:       prefill.registration,
-    aircraftType:       getTypeByReg(prefill.registration, getCustomAircraft())
+    aircraftType:       getTrustedType(prefill.registration, getCustomAircraft())
                         || (isExactType(prefill.aircraftType) ? prefill.aircraftType : ''),
     approachType:       '',
     runway:             '',
@@ -577,7 +575,7 @@ export function renderAdd(root) {
     const reg  = String(data.aircraft).toUpperCase()
     // 已知機號優先用本地機隊或自訂清單的型號（如 A321-252NX），
     // 新機號的外部機型夠明確才直接採用並加入自訂機隊，否則留空請使用者確認
-    const known = getTypeByReg(reg, getCustomAircraft())
+    const known = getTrustedType(reg, getCustomAircraft())
     const type  = known || (isExactType(data.acType) ? data.acType : '')
     if (!known && type) await addCustomAircraftEntry(reg, type)
 
@@ -717,7 +715,7 @@ export function renderAdd(root) {
   root.querySelector('#f-reg')?.addEventListener('change', e => {
     _autoReg = ''
     form.registration = e.target.value
-    form.aircraftType = getTypeByReg(e.target.value, getCustomAircraft())
+    form.aircraftType = getTrustedType(e.target.value, getCustomAircraft())
     const el = root.querySelector('#f-type-display')
     if (el) el.textContent = form.aircraftType || '—'
     setAircraftStatus(root, 'idle')
@@ -1095,7 +1093,7 @@ function collectStep(root, form, step, depMs = null) {
   }
   if (step === 2) {
     form.registration = root.querySelector('#f-reg')?.value || form.registration
-    form.aircraftType = getTypeByReg(form.registration, getCustomAircraft()) || form.aircraftType
+    form.aircraftType = getTrustedType(form.registration, getCustomAircraft()) || form.aircraftType
     form.approachType = root.querySelector('#f-approach')?.value || ''
     form.runway       = (root.querySelector('#f-runway')?.value || '').toUpperCase()
   }
@@ -1254,14 +1252,14 @@ function step1Html(form) {
           Date
           <div class="row-sub">UTC</div>
         </div>
-        <input class="date-input" id="f-date" type="date" value="${form.date}">
+        <input class="date-input" id="f-date" type="date" value="${_esc(form.date)}">
       </div>
 
       <div class="input-row">
         <span class="row-icon">✈</span>
         <div class="row-lbl">Flight No.</div>
         <input class="inline-input" id="f-fn" type="text"
-               placeholder="JX761" value="${form.flightNumber}"
+               placeholder="JX761" value="${_esc(form.flightNumber)}"
                autocomplete="off" autocorrect="off" autocapitalize="characters">
       </div>
 
@@ -1269,7 +1267,7 @@ function step1Html(form) {
         <span class="row-icon">🛫</span>
         <div class="row-lbl">From</div>
         <input class="inline-input" id="f-from" type="text"
-               placeholder="TPE" value="${form.from}"
+               placeholder="TPE" value="${_esc(form.from)}"
                maxlength="4" list="airport-list" autocomplete="off" autocapitalize="characters">
       </div>
 
@@ -1277,7 +1275,7 @@ function step1Html(form) {
         <span class="row-icon">🛬</span>
         <div class="row-lbl">To</div>
         <input class="inline-input" id="f-to" type="text"
-               placeholder="NRT" value="${form.to}"
+               placeholder="NRT" value="${_esc(form.to)}"
                maxlength="4" list="airport-list" autocomplete="off" autocapitalize="characters">
       </div>
     </div>`
@@ -1346,7 +1344,7 @@ function step3Html(form) {
   }).join('')
   const customOptions = customAC.map(a => {
     const sel = a.reg === form.registration ? ' selected' : ''
-    return `<option value="${a.reg}"${sel}>${a.reg} — ${a.type}</option>`
+    return `<option value="${_esc(a.reg)}"${sel}>${_esc(a.reg)} — ${_esc(a.type)}</option>`
   }).join('')
 
   const approachOptions = APPROACH_TYPES.map(a => {
@@ -1377,7 +1375,7 @@ function step3Html(form) {
       <div class="input-row">
         <span class="row-icon">🛩</span>
         <div class="row-lbl">Type</div>
-        <span id="f-type-display" style="font-family:var(--font-mono);font-size:16px;font-weight:700;color:var(--text)">${form.aircraftType || '—'}</span>
+        <span id="f-type-display" style="font-family:var(--font-mono);font-size:16px;font-weight:700;color:var(--text)">${_esc(form.aircraftType || '—')}</span>
       </div>
 
       <div id="aircraft-status" style="display:none;font-size:12.5px;font-weight:600;margin:0 0 12px;padding:9px 12px;border-radius:8px;background:var(--surface-2,rgba(0,0,0,.04))"></div>
@@ -1580,12 +1578,12 @@ function showAircraftQuickAdd(root, form, { reg: askReg = '', hint = '' } = {}) 
   overlay.querySelector('#qac-save').addEventListener('click', async () => {
     const reg  = (overlay.querySelector('#qac-reg').value  || '').trim().toUpperCase()
     // 已有的機號沿用清單裡的機型，不另存一筆
-    const known = getTypeByReg(reg, getCustomAircraft())
+    const known = getTrustedType(reg, getCustomAircraft())
     const type  = known || (overlay.querySelector('#qac-type').value || '').trim()
     if (!reg || !type) { showToast('Registration and type required', 'error'); return }
 
     try {
-      await addCustomAircraftEntry(reg, type)
+      await addCustomAircraftEntry(reg, type, { confirmed: true })
     } catch (_) {
       showToast('Save failed', 'error')
       return

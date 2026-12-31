@@ -9,7 +9,8 @@ import { fmtDate, fmtDuration,
          diffMin, normalizeHm, isValidHm }        from '../utils/time.js'
 import { fetchTrack, getTimeRange }               from '../utils/opensky.js'
 import { detectRunway }                           from '../utils/runway.js'
-import { timesFromTrack, isWrongTrack }           from '../utils/pending.js'
+import { timesFromTrack, isWrongTrack,
+         dateAfterEdit }                          from '../utils/pending.js'
 import { lookupAirport }                          from '../data/airports.js'
 import { FLEET, APPROACH_TYPES,
          ALL_REGISTRATIONS, getTypeByReg }        from '../data/fleet.js'
@@ -293,12 +294,7 @@ function _actualUtcDateForFlight(f) {
   return depMin >= 16 * 60 ? _addDaysIso(f.rosterDate, -1) : f.rosterDate
 }
 function _dateAfterActualTimeEdit(f, date, outTime, offTime) {
-  return _actualUtcDateForFlight({
-    ...f,
-    date,
-    outTime,
-    offTime,
-  }) || date
+  return dateAfterEdit(f, { date, outTime, offTime }) || date
 }
 
 async function fetchTrackFR24ForFlight(f) {

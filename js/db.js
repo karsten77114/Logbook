@@ -5,7 +5,8 @@ import { getFirestore, collection, doc, setDoc, getDoc,
          getDocs, addDoc, updateDoc, deleteDoc,
          query, orderBy, where, limit, startAfter,
          serverTimestamp, writeBatch, Timestamp,
-         arrayUnion }  from 'firebase/firestore'
+         arrayUnion, runTransaction }  from 'firebase/firestore'
+import { dedupeCustomAircraft }                     from './data/fleet.js'
 import { getFirebaseApp }                           from './auth.js'
 
 let _db
@@ -250,6 +251,14 @@ export async function getCustomAircraftList(uid) {
   return snap.exists() ? (snap.data().custom || []) : []
 }
 
-export async function saveCustomAircraftList(uid, list) {
-  await setDoc(doc(db(), 'users', uid, 'meta', 'aircraft'), { custom: list }, { merge: true })
+/** 以雲端最新清單為底修改，不拿本機舊清單整份蓋回去（否則別台裝置刪掉的機號會復活）。回傳存好的清單 */
+export async function updateCustomAircraft(uid, change) {
+  const ref = doc(db(), 'users', uid, 'meta', 'aircraft')
+  return runTransaction(db(), async tx => {
+    const snap    = await tx.get(ref)
+    const current = snap.data()?.custom || []
+    const next    = dedupeCustomAircraft(change(current))
+    if (JSON.stringify(next) !== JSON.stringify(current)) tx.set(ref, { custom: next }, { merge: true })
+    return next
+  })
 }

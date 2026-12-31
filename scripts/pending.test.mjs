@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { timesFromTrack, isWrongTrack, pendingLegs, addFlightPath, utcDateNear } from '../js/utils/pending.js'
+import { timesFromTrack, isWrongTrack, pendingLegs, addFlightPath, dateAfterEdit, utcDateNear } from '../js/utils/pending.js'
 
 const DEP = Date.parse('2030-01-10T01:00:00Z')
 const at = hhmm => Date.parse(`2030-01-10T${hhmm}Z`) / 1000
@@ -93,4 +93,14 @@ test('實際 UTC 日期以表定離場為準，不假設出發地在 UTC+8', () 
   assert.equal(utcDateNear(z, ''), '')
   assert.equal(utcDateNear(z, '12:60'), '')
   assert.equal(utcDateNear(z, '2400'), '')
+})
+
+test('編輯航班：沒改時間就不動日期，改時間才取最近的一天', () => {
+  const f = { date: '2030-01-11', rosterDate: '2030-01-10', outTime: '07:05', offTime: '07:20' }  // LAX 當地深夜
+  assert.equal(dateAfterEdit(f, f), '2030-01-11')
+  assert.equal(dateAfterEdit(f, { ...f, offTime: '07:40' }), '2030-01-11')
+  assert.equal(dateAfterEdit(f, { ...f, date: '2030-01-12' }), '2030-01-12')
+  assert.equal(dateAfterEdit({ ...f, offTime: '00:05' }, { ...f, offTime: '23:50' }), '2030-01-10')
+  assert.equal(dateAfterEdit({ ...f, offTime: '23:50' }, { ...f, offTime: '00:05' }), '2030-01-12')
+  assert.equal(dateAfterEdit({ date: '2030-01-11', rosterDate: '2030-01-10' }, f), '2030-01-11')  // 補填時間
 })
