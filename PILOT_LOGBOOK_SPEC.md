@@ -104,12 +104,18 @@
 
 ## 飛行資料結構
 
+### 日期規則
+
+- 紀錄的 `date` 是 **OUT（後推）那一刻的 UTC 日期**；沒有 OUT 才用 OFF。
+- 午夜前後推、午夜後起飛（例：OUT 23:58、OFF 00:21）記在 OUT 那天，不是起飛那天。
+- 查航跡需要起飛日時，用 `offUtcDate()` 換算，不可改動 `date`。
+
 ### 基本資料（存 Firebase）
 
 ```typescript
 interface Flight {
   objectId: string           // 唯一 ID
-  date: string               // YYYY-MM-DD（UTC）
+  date: string               // YYYY-MM-DD（UTC），以 OUT 那一刻為準，見下方「日期規則」
   flightNumber: string       // 例如 JX761
   aircraftType: string       // 例如 A321-252NX
   registration: string       // 例如 B-58211
@@ -245,7 +251,7 @@ interface TrackPoint {
 **設計：5 步驟橫向滑動，每步驟不需要上下捲動**
 
 **Step 1 — Route & Date**
-- 日期（預設今天 UTC）
+- 日期（預設今天 UTC；填入 OUT 後以 OUT 那天為準）
 - 航班號
 - FROM（IATA）
 - TO（IATA）

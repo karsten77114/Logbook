@@ -320,7 +320,7 @@ function _loggedKeysForFlight(f) {
   // Logbook date is UTC, while PegaSys roster dates are local duty dates.
   // Early local departures such as 07:20L Taiwan depart after 16:00Z on
   // the previous UTC date, so also match UTC date + 1 for legacy records.
-  const depMin = _hmToMin(f.offTime || f.outTime)
+  const depMin = _hmToMin(f.outTime || f.offTime)
   if (depMin != null && depMin >= 16 * 60) {
     keys.add(`${_addDaysDs(dateKey, 1)}_${fn}`)
     if (routeOk) keys.add(`${_addDaysDs(dateKey, 1)}_${fn}_${route}`)

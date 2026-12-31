@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { timesFromTrack, isWrongTrack, pendingLegs, addFlightPath, dateAfterEdit, utcDateNear } from '../js/utils/pending.js'
+import { timesFromTrack, isWrongTrack, pendingLegs, addFlightPath, dateAfterEdit, offUtcDate, utcDateNear } from '../js/utils/pending.js'
 
 const DEP = Date.parse('2030-01-10T01:00:00Z')
 const at = hhmm => Date.parse(`2030-01-10T${hhmm}Z`) / 1000
@@ -98,9 +98,29 @@ test('實際 UTC 日期以表定離場為準，不假設出發地在 UTC+8', () 
 test('編輯航班：沒改時間就不動日期，改時間才取最近的一天', () => {
   const f = { date: '2030-01-11', rosterDate: '2030-01-10', outTime: '07:05', offTime: '07:20' }  // LAX 當地深夜
   assert.equal(dateAfterEdit(f, f), '2030-01-11')
-  assert.equal(dateAfterEdit(f, { ...f, offTime: '07:40' }), '2030-01-11')
+  assert.equal(dateAfterEdit(f, { ...f, outTime: '07:25', offTime: '07:40' }), '2030-01-11')
   assert.equal(dateAfterEdit(f, { ...f, date: '2030-01-12' }), '2030-01-12')
-  assert.equal(dateAfterEdit({ ...f, offTime: '00:05' }, { ...f, offTime: '23:50' }), '2030-01-10')
-  assert.equal(dateAfterEdit({ ...f, offTime: '23:50' }, { ...f, offTime: '00:05' }), '2030-01-12')
+  assert.equal(dateAfterEdit({ ...f, outTime: '00:05' }, { ...f, outTime: '23:50' }), '2030-01-10')
+  assert.equal(dateAfterEdit({ ...f, outTime: '23:50' }, { ...f, outTime: '00:05' }), '2030-01-12')
   assert.equal(dateAfterEdit({ date: '2030-01-11', rosterDate: '2030-01-10' }, f), '2030-01-11')  // 補填時間
+})
+
+test('日期以 OUT 為準：午夜前後推、午夜後起飛，記在 OUT 那天，航跡查隔天', () => {
+  const std = Date.parse('2030-01-10T00:00:00Z')
+  assert.equal(utcDateNear(std, '23:58'), '2030-01-09')
+  const f = { date: '2030-01-09', outTime: '23:58', offTime: '00:21' }
+  assert.equal(offUtcDate(f), '2030-01-10')
+  assert.equal(dateAfterEdit(f, { ...f, offTime: '00:25' }), '2030-01-09')                    // 只改起飛時間
+  assert.equal(dateAfterEdit(f, { ...f, outTime: '00:02' }), '2030-01-10')                    // OUT 改到午夜後
+  assert.equal(dateAfterEdit({ date: '2030-01-10', offTime: '00:21' }, f), '2030-01-09')      // 使用者自己改了日期就照用
+  assert.equal(dateAfterEdit({ date: '2030-01-10', offTime: '00:21' }, { ...f, date: '2030-01-10' }), '2030-01-09')  // 補填 OUT
+  for (const same of [{ outTime: '00:05', offTime: '00:21' }, { outTime: '23:20', offTime: '23:40' }, { offTime: '00:21' }, { outTime: '23:58' }, {}]) {
+    assert.equal(offUtcDate({ date: '2030-01-09', ...same }), '2030-01-09')
+  }
+})
+
+test('存檔日期的程式不可再改成以 OFF 優先', async () => {
+  const { readFile } = await import('node:fs/promises')
+  const add = await readFile(new URL('../js/pages/add.js', import.meta.url), 'utf8')
+  assert.doesNotMatch(add, /form\.offTime \|\| form\.outTime/)
 })

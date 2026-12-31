@@ -10,7 +10,7 @@ import { fmtDate, fmtDuration,
 import { fetchTrack, getTimeRange }               from '../utils/opensky.js'
 import { detectRunway }                           from '../utils/runway.js'
 import { timesFromTrack, isWrongTrack,
-         dateAfterEdit }                          from '../utils/pending.js'
+         dateAfterEdit, offUtcDate }              from '../utils/pending.js'
 import { lookupAirport }                          from '../data/airports.js'
 import { FLEET, APPROACH_TYPES,
          ALL_REGISTRATIONS, getTypeByReg }        from '../data/fleet.js'
@@ -275,7 +275,7 @@ function _hmToMin(s) {
   return h * 60 + m
 }
 function _trackDateCandidates(f) {
-  const date = f.date || ''
+  const date = offUtcDate(f) || ''   // 航跡看的是起飛那天，不是紀錄日期（OUT）
   const dates = []
   const add = d => { if (d && !dates.includes(d)) dates.push(d) }
 
@@ -283,15 +283,8 @@ function _trackDateCandidates(f) {
   const depMin = _hmToMin(f.offTime || f.outTime)
   if (date && depMin != null && depMin >= 16 * 60) add(_addDaysIso(date, 1))
   add(date)
+  add(f.date)
   return dates
-}
-function _actualUtcDateForFlight(f) {
-  if (!f.rosterDate) return f.date
-  const depMin = _hmToMin(f.offTime || f.outTime)
-  if (depMin == null) return f.date
-  // UTC 16:00-23:59 maps to the next local roster date (UTC+8);
-  // UTC 00:00-15:59 is the same local roster date.
-  return depMin >= 16 * 60 ? _addDaysIso(f.rosterDate, -1) : f.rosterDate
 }
 function _dateAfterActualTimeEdit(f, date, outTime, offTime) {
   return dateAfterEdit(f, { date, outTime, offTime }) || date
@@ -301,13 +294,12 @@ async function fetchTrackFR24ForFlight(f) {
   let best = null
   // 每日同班號可能是同一架飛機：有實際離地時間就只收同一天的航跡
   const offMin = _hmToMin(f.offTime)
-  const offSecs = offMin == null ? [] : [f.date, _actualUtcDateForFlight(f)]
-    .map(d => Date.parse(`${d}T00:00:00Z`) / 1000 + offMin * 60).filter(Number.isFinite)
+  const offSec = offMin == null ? NaN : Date.parse(`${offUtcDate(f)}T00:00:00Z`) / 1000 + offMin * 60
   for (const date of _trackDateCandidates(f)) {
     const track = await fetchTrackFR24(f.registration, date, f.from, f.to, f.flightNumber)
     if (isWrongTrack(track, f.from)) continue   // 同機前後班的航跡，不可存成這一班
     const airborne = track?.find(p => p.a > 0)
-    if (offSecs.length && airborne && offSecs.every(s => Math.abs(airborne.t - s) > 12 * 3600)) continue
+    if (airborne && Math.abs(airborne.t - offSec) > 12 * 3600) continue   // 沒有離地時間（NaN）就不比
     if (_isBetterTrack(track, best)) best = track
   }
   return best
@@ -351,7 +343,7 @@ async function tryFetchTrack(root, f, flightId, opts = {}) {
     wrap.innerHTML = `<div style="color:var(--text-faint);font-size:13px;text-align:center;padding:24px">
       ⏳ Fetching ADS-B track…</div>`
 
-    const trackDate = _actualUtcDateForFlight(f)
+    const trackDate = offUtcDate(f)
     const { begin, midpoint } = getTimeRange(trackDate, f.offTime, f.onTime)
     const tooOld = (Date.now() / 1000 - begin) > 30 * 86400
 
@@ -754,7 +746,7 @@ export async function backgroundFetchAndSaveTrack(uid, flightId, f) {
   if (f.flightTime === 0 && f.offTime === '00:00' && f.onTime === '00:00') return
 
   const icao24 = (f.icao24 || FLEET[f.registration]?.icao24 || '').trim().toLowerCase()
-  const trackDate = _actualUtcDateForFlight(f)
+  const trackDate = offUtcDate(f)
   const { begin, midpoint } = getTimeRange(trackDate, f.offTime, f.onTime)
   const tooOld = (Date.now() / 1000 - begin) > 30 * 86400
 

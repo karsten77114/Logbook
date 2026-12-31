@@ -1079,8 +1079,9 @@ function collectStep(root, form, step, depMs = null) {
     form.offTime  = normalizeHm(root.querySelector('#f-off')?.value || '')
     form.onTime   = normalizeHm(root.querySelector('#f-on')?.value  || '')
     form.inTime   = normalizeHm(root.querySelector('#f-in')?.value  || '')
-    const actualDate = utcDateNear(depMs, form.offTime || form.outTime) ||
-      _utcDateFromRosterUtcTime(form.rosterDate, form.offTime || form.outTime)
+    // 紀錄日期以 OUT 為準（見 PILOT_LOGBOOK_SPEC.md），沒有 OUT 才看 OFF
+    const actualDate = utcDateNear(depMs, form.outTime || form.offTime) ||
+      _utcDateFromRosterUtcTime(form.rosterDate, form.outTime || form.offTime)
     if (actualDate) {
       form.date = actualDate
       const dateEl = root.querySelector('#f-date')

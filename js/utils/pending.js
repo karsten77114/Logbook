@@ -93,16 +93,27 @@ export function utcDateNear(depMs, hhmm) {
 }
 
 /**
- * 編輯航班後的 UTC 日期：使用者改了日期就照用；時間沒動就不動日期；
+ * 起飛（OFF）那一刻的 UTC 日期。紀錄的 date 一律是 OUT 那天，
+ * 午夜前後推、午夜後起飛時起飛日是隔天；只給查航跡用，不可寫回 date。
+ */
+export function offUtcDate(f) {
+  const min = t => { const v = String(t || '').replace(':', ''); return /^\d{3,4}$/.test(v) ? Number(v.slice(0, -2)) * 60 + Number(v.slice(-2)) : null }
+  const out = min(f.outTime), off = min(f.offTime)
+  if (!f.date || out == null || off == null || out - off <= 12 * 60) return f.date
+  return utcDay(Date.parse(`${f.date}T00:00:00Z`) + 86400000)
+}
+
+/**
+ * 編輯航班後的 UTC 日期（以 OUT 為準，沒有 OUT 才看 OFF）：使用者改了日期就照用；時間沒動就不動日期；
  * 只改時間時，取離原本時刻最近的那一天（不假設出發地在 UTC+8）。原本沒有時間可比也不動日期。
  */
 export function dateAfterEdit(old, next) {
   if (next.date !== old.date) return next.date
-  const time = f => String(f.offTime || f.outTime || '').replace(':', '').padStart(4, '0')
+  const time = f => String(f.outTime || f.offTime || '').replace(':', '').padStart(4, '0')
   const was = time(old), now = time(next)
   if (was === now) return old.date
   const at = (day, t) => Date.parse(`${day}T${t.slice(0, 2)}:${t.slice(2)}:00Z`)
-  const from = (old.offTime || old.outTime) ? at(old.date, was) : NaN
+  const from = (old.outTime || old.offTime) ? at(old.date, was) : NaN
   const same = at(old.date, now)
   if (!Number.isFinite(from) || !Number.isFinite(same)) return old.date
   const day = [same - 86400000, same, same + 86400000]
