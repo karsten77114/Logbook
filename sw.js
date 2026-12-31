@@ -1,5 +1,5 @@
 // Service Worker — Pilot Logbook
-const CACHE = 'logbook-v121'
+const CACHE = 'logbook-v122'
 const PRECACHE = [
   './',
   './index.html',
@@ -44,7 +44,10 @@ self.addEventListener('install', e => {
   console.log(`[SW] Installing ${CACHE}${IS_DEV ? ' (DEV — no cache)' : ''}...`)
   if (IS_DEV) { self.skipWaiting(); return }
   e.waitUntil(
-    caches.open(CACHE).then(c => c.addAll(PRECACHE)).then(() => self.skipWaiting())
+    // GitHub Pages 讓瀏覽器保留檔案 10 分鐘；不略過的話，新版快取會存進舊檔
+    caches.open(CACHE)
+      .then(c => c.addAll(PRECACHE.map(u => new Request(u, { cache: 'reload' }))))
+      .then(() => self.skipWaiting())
   )
 })
 
@@ -105,7 +108,8 @@ self.addEventListener('fetch', e => {
   if (isAppCode) {
     e.respondWith(
       caches.open(CACHE).then(cache =>
-        fetch(e.request).then(res => {
+        // no-cache：每次都向伺服器確認，沒變只回 304；避免剛上線時新舊模組混用
+        fetch(e.request, { cache: 'no-cache' }).then(res => {
           if (res.ok && e.request.method === 'GET') cache.put(e.request, res.clone())
           return res
         }).catch(() => cache.match(e.request))
